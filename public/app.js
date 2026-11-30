@@ -27,7 +27,8 @@ const ICON = {
 const STATUS = {
   pending: 'Menunggu Persetujuan', approved: 'Disetujui', rejected: 'Ditolak', sent: 'Naik Cetak', done: 'Terkirim', cancelled: 'Dibatalkan',
 };
-const ROLE = { admin: 'Admin', user: 'User / Tim', manager_desain: 'Manager Desain', purchasing: 'Purchasing', desainer: 'Desainer' };
+const ROLE = { admin: 'Admin', user: 'User / Tim', manager_desain: 'Manager Desain', purchasing: 'Purchasing', desainer: 'Desainer', rnd: 'R&D' };
+const BATCH_DATA_ROLES = ['admin', 'rnd', 'desainer', 'manager_desain', 'purchasing'];
 const CATALOG_ROLES = ['admin', 'desainer', 'manager_desain'];
 const APPROVERS = ['desainer', 'purchasing'];
 const badge = s => `<span class="badge ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
@@ -166,6 +167,7 @@ const ROUTES = {
   'generator': { title: 'Generator Batch & Exp', view: viewGenerator, roles: ['admin', 'desainer'] },
   'katalog': { title: 'Katalog Sticker', view: viewCatalog },
   'laporan': { title: 'Laporan PDF', view: viewReports, roles: ['admin', ...APPROVERS] },
+  'data-batch': { title: 'Data Batch & ACC', view: viewBatchData, roles: BATCH_DATA_ROLES },
   'pengguna': { title: 'Pengguna', view: viewUsers, roles: ['admin'] },
   'profil': { title: 'Profil & Tanda Tangan', view: viewProfile },
   'kop': { title: 'Kop Surat & Purchase Request', view: viewCompany, roles: ['admin'] },
@@ -207,6 +209,7 @@ const NAV_ICON = {
   generator: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h2M7 14h6M15 10h2"/>',
   katalog: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
   laporan: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 14h8M8 17h5"/>',
+  'data-batch': '<ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6"/><path d="M4.5 12v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-6"/>',
   pengguna: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/>',
   kop: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
   profil: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.2-7 8-7s7 2.5 8 7"/>',
@@ -221,6 +224,7 @@ function renderShell(app) {
     ...(APPROVERS.includes(u.role) ? [['persetujuan', 'Persetujuan <span class="count hidden" id="cnt-ap"></span>']] : []),
     ...(['admin', 'desainer'].includes(u.role) ? [['generator', 'Generator Batch & Exp']] : []),
     ['katalog', CATALOG_ROLES.includes(u.role) ? 'Kelola Katalog' : 'Katalog Sticker'],
+    ...(BATCH_DATA_ROLES.includes(u.role) ? [['data-batch', 'Data Batch & ACC']] : []),
     ...(u.role === 'admin' || APPROVERS.includes(u.role) ? [['laporan', 'Laporan PDF']] : []),
     ...(u.role === 'admin' ? [['pengguna', 'Pengguna']] : []),
     ...(u.role === 'admin' ? [['kop', 'Kop Surat & PR']] : []),
@@ -1039,6 +1043,7 @@ function openGenerator({ variantId, title, itemId, onDone }) {
       <div class="callout small" id="g-catnote" style="grid-column:1/-1;display:none"></div>
       <label class="f">Urutan produksi di bulan ini <span class="hint" id="g-seqhint">otomatis</span><input class="input" type="number" min="1" max="99" id="g-seq"></label>
       <label class="f">Kode SKU produk <span class="hint" id="g-skuhint">dari Google Sheet</span><input class="input mono" id="g-sku" maxlength="3" placeholder="mis. A01" autocomplete="off"></label>
+      <div class="seqinfo" id="g-seqinfo" style="grid-column:1/-1"></div>
     </div>
     <div class="plan" id="g-plan"><span class="spin"></span></div>
     ${isAdmin ? `<details class="small"><summary>Isi manual (khusus admin, di luar aturan POB)</summary>
@@ -1091,7 +1096,23 @@ function openGenerator({ variantId, title, itemId, onDone }) {
           (+$('#g-shelf', m.el).value !== cat.years * 12 ? `<br><span style="color:var(--danger)">Masa simpan yang diisi (${esc($('#g-shelf', m.el).value)} bulan) berbeda dari ketentuan kategori (${cat.years * 12} bulan).</span>` : '');
       }
       if (!seqTouched) $('#g-seq', m.el).value = p.seq;
-      $('#g-seqhint', m.el).textContent = p.seq_suggestion ? `saran: ${p.seq_suggestion.seq} — ${p.seq_suggestion.reason}` : '';
+      $('#g-seqhint', m.el).textContent = p.seq_suggestion ? `saran: ${p.seq_suggestion.seq}` : '';
+      const pad2 = n => String(n).padStart(2, '0');
+      const h = p.history || [], last = h[0], ml = p.month_last || {};
+      $('#g-seqinfo', m.el).innerHTML = `
+        <div class="seq-cards">
+          <div class="seq-card"><div class="k">Produk ini terakhir diproduksi</div>
+            ${last ? `<div class="v mono">BN. ${esc(last.batch)}</div><div class="s">Produksi ke-<b>${pad2(last.seq)}</b> · ${esc(last.month_label)}${last.qty ? ' · ' + esc(last.qty) : ''}</div>`
+              : `<div class="v">Belum ada</div><div class="s">${p.sku_code ? 'Belum pernah diberi nomor batch untuk SKU ' + esc(p.sku_code) : 'Isi Kode SKU dulu'}</div>`}</div>
+          <div class="seq-card"><div class="k">Urutan terakhir ${esc(ml.month_label || 'bulan ini')} (semua produk)</div>
+            <div class="v mono">${ml.seq ? pad2(ml.seq) : '—'}</div><div class="s">${ml.batch ? 'BN. ' + esc(ml.batch) + (ml.product ? ' · ' + esc(ml.product) : '') : 'Belum ada produksi di bulan ini'}</div></div>
+          <div class="seq-card hl"><div class="k">Saran urutan berikutnya</div>
+            <div class="v mono">${p.seq_suggestion ? pad2(p.seq_suggestion.seq) : '—'}</div><div class="s">${esc(p.seq_suggestion?.reason || '')}</div></div>
+        </div>
+        ${h.length ? `<details class="small seq-hist"${h.length ? '' : ''}><summary>Riwayat nomor batch produk ini (${h.length} terakhir)</summary>
+          <table class="t mini"><thead><tr><th>Batch</th><th>Expired</th><th>Bulan produksi</th><th>Ke-</th><th>Jumlah</th><th>Sumber</th></tr></thead><tbody>
+          ${h.map(x => `<tr><td class="mono">${esc(x.batch)}</td><td class="mono">${esc(x.exp || '-')}</td><td>${esc(x.month_label)}</td><td class="mono">${pad2(x.seq)}</td><td>${esc(x.qty || '-')}</td><td class="muted">${esc(x.source)}</td></tr>`).join('')}
+          </tbody></table></details>` : ''}`;
       if (!$('#g-sku', m.el).value && p.sku_code) $('#g-sku', m.el).value = p.sku_code;
       $('#g-skuhint', m.el).innerHTML = p.sku_missing ? '<span style="color:var(--danger)">belum ada — isi kode SKU</span>' : 'dari Google Sheet';
       el.innerHTML = p.error ? `<div class="callout err">${esc(p.error)}</div>` : `
@@ -1469,6 +1490,63 @@ async function loadSheetCard() {
   };
   $('#gs-test').onclick = e => busy(e.target, async () => { const r = await api('/api/settings/sheet/test', { method: 'POST', body: {} }); toast('Terhubung ke: ' + (r.result.spreadsheet || 'Google Sheet')); });
   $('#gs-flush').onclick = e => busy(e.target, async () => { const r = await api('/api/settings/sheet/flush', { method: 'POST', body: {} }); toast(r.pending ? `${r.pending} masih gagal — cek pesan error` : 'Semua antrean terkirim'); loadSheetCard(); });
+}
+
+// ---------------- batch & expiry history (R&D) ----------------
+async function viewBatchData(main) {
+  const brands = await getBrands(true);
+  const iso = x => { x = new Date(x); x.setMinutes(x.getMinutes() - x.getTimezoneOffset()); return x.toISOString().slice(0, 10); };
+  main.innerHTML = `
+  <div class="page-head"><div><h1>Data Batch & ACC</h1>
+    <p>Riwayat seluruh sticker yang sudah diberi nomor batch & expired, lengkap dengan status ACC Desainer & Purchasing, jumlah, tanggal, dan vendor cetak.</p></div>
+    <div class="row"><button class="btn primary" id="bd-xlsx">${ICON.pdf} Download Excel</button></div></div>
+  <div class="card card-pad" style="margin-bottom:14px"><div class="row" style="align-items:flex-end;gap:12px">
+    <label class="f" style="min-width:220px;flex:1">Cari<div class="search">${ICON.search}<input class="input" id="bd-q" placeholder="Produk, kode, nomor batch, vendor, no. request"></div></label>
+    <label class="f">Brand<select class="input" id="bd-brand"><option value="">Semua brand</option>${brands.map(b => `<option>${esc(b.name)}</option>`).join('')}</select></label>
+    <label class="f">Request dari<input class="input" type="date" id="bd-from"></label>
+    <label class="f">sampai<input class="input" type="date" id="bd-to"></label>
+    <label class="row small" style="margin-bottom:10px"><input type="checkbox" id="bd-arch" checked> sertakan arsip Google Sheet di Excel</label>
+  </div></div>
+  <div class="stats" id="bd-stats"></div>
+  <div class="card"><div id="bd-list"><div class="empty"><span class="spin"></span></div></div></div>`;
+  const params = () => {
+    const p = new URLSearchParams();
+    for (const [k, id] of [['q', 'bd-q'], ['brand', 'bd-brand'], ['from', 'bd-from'], ['to', 'bd-to']]) if ($('#' + id).value.trim()) p.set(k, $('#' + id).value.trim());
+    return p;
+  };
+  const acc = (d, by, at) => d ? `<span class="badge ${d === 'approved' ? 'approved' : 'rejected'}">${d === 'approved' ? 'Disetujui' : 'Ditolak'}</span><div class="small muted">${esc(by || '')}${at ? ' · ' + fmtDate(at, true) : ''}</div>` : '<span class="badge pending">Belum</span>';
+  let timer = 0;
+  async function load() {
+    const rows = await api('/api/batch-data?' + params());
+    const viaReq = rows.filter(r => r.source === 'request');
+    const both = viaReq.filter(r => r.des_decision === 'approved' && r.pur_decision === 'approved').length;
+    $('#bd-stats').innerHTML = `
+      <div class="card stat"><span><span class="n">${fmtNum(rows.length)}</span><span class="l">sticker dengan nomor batch</span></span></div>
+      <div class="card stat"><span><span class="n">${fmtNum(both)}</span><span class="l">sudah ACC Desainer & Purchasing</span></span></div>
+      <div class="card stat"><span><span class="n">${fmtNum(viaReq.reduce((a, r) => a + (r.qty || 0), 0))}</span><span class="l">total pcs dipesan</span></span></div>
+      <div class="card stat"><span><span class="n">${fmtNum(rows.length - viaReq.length)}</span><span class="l">dibuat di luar request</span></span></div>`;
+    $('#bd-list').innerHTML = rows.length ? `<div class="table-wrap"><table class="t cards-sm"><thead><tr>
+      <th>Produk</th><th>Batch / Exp</th><th>Qty</th><th>Vendor</th><th>Request</th><th>ACC Desainer</th><th>ACC Purchasing</th><th>File</th></tr></thead><tbody>
+      ${rows.map(r => `<tr>
+        <td class="cell-main"><div class="small muted">${esc(r.brand || '')}</div><b>${esc(r.product_code ? r.product_code + '. ' : '')}${esc(r.product_name || '')}</b>
+          <div class="small">${esc(r.variant_name || '')}${r.volume ? ' · ' + esc(r.volume) : ''}${r.dimension ? ` · <span class="dim">${esc(r.dimension)}</span>` : ''}</div></td>
+        <td data-label="Batch / Exp" class="mono small" style="white-space:nowrap">BN ${esc(r.batch_number || '-')}<br>EXP ${esc(r.exp_code || '-')}${r.prod_date ? `<div class="muted" style="font-family:inherit">Produksi ${fmtDate(r.prod_date)}</div>` : ''}</td>
+        <td data-label="Qty">${r.source === 'request' ? `<b>${fmtNum(r.qty)}</b> pcs` : '-'}</td>
+        <td data-label="Vendor">${r.source === 'request' ? esc(r.supplier || '-') : '-'}</td>
+        <td data-label="Request">${r.source === 'request' ? `<a href="#" data-open-req="${r.request_id}" class="mono">${esc(r.number)}</a><div class="small muted">${fmtDate(r.request_date)} · ${esc(r.requester_name || '')}</div>` : '<span class="small muted">Tanpa request (menu Generator)</span>'}</td>
+        <td data-label="ACC Desainer">${r.source === 'request' ? acc(r.des_decision, r.des_by, r.des_at) : '-'}</td>
+        <td data-label="ACC Purchasing">${r.source === 'request' ? acc(r.pur_decision, r.pur_by, r.pur_at) : '-'}</td>
+        <td data-label="File">${r.file_url ? `<a class="btn sm" href="${esc(r.file_url)}" target="_blank" rel="noopener">${ICON.pdf} Buka</a>` : '-'}</td>
+      </tr>`).join('')}</tbody></table></div>` : '<div class="empty">Belum ada sticker yang diberi nomor batch untuk filter ini.</div>';
+  }
+  for (const id of ['bd-brand', 'bd-from', 'bd-to']) $('#' + id).onchange = load;
+  $('#bd-q').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+  $('#bd-xlsx').onclick = () => {
+    const p = params();
+    if (!$('#bd-arch').checked) p.set('archive', '0');
+    location.href = '/api/batch-data/export?' + p;
+  };
+  load().catch(e => { $('#bd-list').innerHTML = `<div class="callout err">${esc(e.message)}</div>`; });
 }
 
 // ---------------- reports ----------------

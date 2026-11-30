@@ -30,8 +30,10 @@ function assertSupplierFor(pkg, rawSupplier, label) {
     throw bad(`${label}pilih supplier.`);
   }
 }
-const DIVISIONS = ['Tim Produksi', 'Tim Packing', 'Tim Gudang', 'Desain', 'Purchasing', 'Marketing'];
-const ROLES = ['admin', 'user', 'manager_desain', 'purchasing', 'desainer'];
+const DIVISIONS = ['Tim Produksi', 'Tim Packing', 'Tim Gudang', 'Desain', 'Purchasing', 'Marketing', 'R&D'];
+const ROLES = ['admin', 'user', 'manager_desain', 'purchasing', 'desainer', 'rnd'];
+// Roles that may view & download the batch / expiry history (R&D needs it for traceability).
+const BATCH_DATA_ROLES = ['admin', 'rnd', 'desainer', 'manager_desain', 'purchasing'];
 const GEN_DIR = path.join(DATA_DIR, 'generated');
 const SRC_DIR = path.join(DATA_DIR, 'sources');
 fs.mkdirSync(GEN_DIR, { recursive: true });
@@ -64,6 +66,12 @@ if (process.env.RESET_ADMIN_PASSWORD) {
     db.prepare('DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = ?)').run('admin');
     console.log('Password akun "admin" di-reset dari RESET_ADMIN_PASSWORD. Hapus baris itu dari .env setelah berhasil login.');
   }
+}
+// One-time R&D account (username "rnd", password = DEFAULT_PASSWORD from .env) — only when that password is configured.
+if (process.env.DEFAULT_PASSWORD && !getSetting('rnd_account_seeded', '') && !db.prepare("SELECT 1 FROM users WHERE username = 'rnd'").get()) {
+  db.prepare("INSERT INTO users(username,name,password_hash,role,division) VALUES('rnd','Tim R&D',?,'rnd','R&D')").run(hashPassword(process.env.DEFAULT_PASSWORD));
+  setSetting('rnd_account_seeded', '1');
+  console.log('Akun R&D dibuat: username "rnd" (password = DEFAULT_PASSWORD). Segera ganti password.');
 }
 const seeded = seedIfEmpty();
 if (seeded) console.log('Katalog awal dimuat dari seed:', seeded);
@@ -496,7 +504,8 @@ app.get('/api/variants/:id/batch-plan', auth('admin', 'desainer'), wrap(async (r
   res.json({ sku_code: code, sku_missing: !p.sku_code, shelf_months: shelf, prod_date: prodDate, seq: useSeq, seq_suggestion: sugg,
     categories: shelfLife.CATEGORIES, category, category_months: categoryMonths, category_source: qCat ? 'chosen' : p.shelf_category ? 'saved' : 'suggested',
     suggestion: { ...suggestion, label: shelfLife.BY_ID[suggestion.id].label, years: shelfLife.BY_ID[suggestion.id].years },
-    batch, exp, error, duplicate: usedIn && !mine ? usedIn : null });
+    batch, exp, error, duplicate: usedIn && !mine ? usedIn : null,
+    history: await sku.productBatchHistory(code, 6), month_last: await sku.monthLastBatch(prodDate.slice(0, 7)) });
 }));
 
 app.post('/api/variants/:id/generate', auth('admin', 'desainer'), wrap(async (req, res) => {
@@ -873,6 +882,105 @@ app.put('/api/request-items/:id/design', auth('admin', 'desainer', 'manager_desa
   db.prepare(`UPDATE requests SET updated_at=datetime('now') WHERE id=?`).run(it.request_id);
   res.json({ ok: true });
 });
+
+// ---------- batch & expiry history (R&D) ----------
+// Every sticker that received a batch number: request items (with ACC Desainer / Purchasing) and files
+// generated outside a request. Timestamps are converted to WIB (UTC+7).
+function batchDataRows(q = {}) {
+  const where = ["(i.batch_number <> '' OR i.generated_id IS NOT NULL)"];
+  const args = [];
+  if (q.from) { where.push('r.request_date >= ?'); args.push(q.from); }
+  if (q.to) { where.push('r.request_date <= ?'); args.push(q.to); }
+  if (q.brand) { where.push('i.brand = ?'); args.push(q.brand); }
+  const items = db.prepare(`SELECT i.id, r.id AS request_id, r.number, r.request_date, r.requester_name, r.division, r.status,
+      r.printed_at, r.delivered_at, i.brand, i.product_code, i.product_name, i.variant_name, i.volume, i.dimension,
+      i.package_type, i.qty, i.supplier, i.batch_number, i.exp_code, i.vendor_note, i.final_link,
+      g.uuid, datetime(g.created_at, '+7 hours') AS generated_at, g.created_by_name AS generated_by,
+      (SELECT prod_date FROM batch_records b WHERE b.request_item_id = i.id ORDER BY b.id DESC LIMIT 1) AS prod_date,
+      (SELECT shelf_months FROM batch_records b WHERE b.request_item_id = i.id ORDER BY b.id DESC LIMIT 1) AS shelf_months,
+      ad.decision AS des_decision, ad.user_name AS des_by, datetime(ad.signed_at, '+7 hours') AS des_at,
+      ap.decision AS pur_decision, ap.user_name AS pur_by, datetime(ap.signed_at, '+7 hours') AS pur_at
+    FROM request_items i JOIN requests r ON r.id = i.request_id
+    LEFT JOIN generated_files g ON g.id = i.generated_id
+    LEFT JOIN approvals ad ON ad.request_id = r.id AND ad.role = 'desainer'
+    LEFT JOIN approvals ap ON ap.request_id = r.id AND ap.role = 'purchasing'
+    WHERE ${where.join(' AND ')} ORDER BY r.request_date DESC, r.id DESC, i.id`).all(...args);
+  const rows = items.map(x => ({ ...x, source: 'request' }));
+  if (!q.noStandalone) {
+    // files generated from the Generator menu without a request (no ACC flow)
+    const sWhere = ['b.request_item_id IS NULL'];
+    const sArgs = [];
+    if (q.from) { sWhere.push("date(b.created_at, '+7 hours') >= ?"); sArgs.push(q.from); }
+    if (q.to) { sWhere.push("date(b.created_at, '+7 hours') <= ?"); sArgs.push(q.to); }
+    if (q.brand) { sWhere.push('br.name = ?'); sArgs.push(q.brand); }
+    for (const x of db.prepare(`SELECT b.id, b.batch AS batch_number, b.exp AS exp_code, b.prod_date, b.shelf_months, b.created_by_name AS generated_by,
+        datetime(b.created_at, '+7 hours') AS generated_at, g.uuid, br.name AS brand, p.code AS product_code, p.name AS product_name,
+        v.name AS variant_name, v.volume, v.dimension, v.package_type
+      FROM batch_records b LEFT JOIN generated_files g ON g.id = b.generated_id LEFT JOIN variants v ON v.id = b.variant_id
+      LEFT JOIN products p ON p.id = b.product_id LEFT JOIN brands br ON br.id = p.brand_id
+      WHERE ${sWhere.join(' AND ')} ORDER BY b.id DESC`).all(...sArgs)) rows.push({ ...x, source: 'generator' });
+  }
+  const qq = String(q.q || '').toLowerCase().trim();
+  return qq ? rows.filter(x => [x.number, x.brand, x.product_code, x.product_name, x.variant_name, x.batch_number, x.exp_code, x.supplier, x.requester_name]
+    .some(v => String(v || '').toLowerCase().includes(qq))) : rows;
+}
+const ACC_LABEL = d => (d === 'approved' ? 'Disetujui' : d === 'rejected' ? 'Ditolak' : 'Belum');
+function batchFilters(req) {
+  const d = v => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : '');
+  return { from: d(req.query.from), to: d(req.query.to), brand: str(req.query.brand, 100), q: str(req.query.q, 100) };
+}
+app.get('/api/batch-data', auth(...BATCH_DATA_ROLES), (req, res) => {
+  const base = baseUrl(req);
+  res.json(batchDataRows(batchFilters(req)).map(x => ({ ...x, file_url: x.final_link || (x.uuid ? `${base}/files/${x.uuid}` : '') })));
+});
+app.get('/api/batch-data/export', auth(...BATCH_DATA_ROLES), wrap(async (req, res) => {
+  const f = batchFilters(req);
+  const base = baseUrl(req);
+  const rows = batchDataRows(f);
+  const columns = [
+    { header: 'No. Request', width: 18 }, { header: 'Tanggal Request', type: 'date', width: 13 }, { header: 'Pemohon', width: 18 },
+    { header: 'Divisi', width: 14 }, { header: 'Brand', width: 14 }, { header: 'Kode Produk', width: 10 },
+    { header: 'Nama Produk', width: 40, type: 'wrap' }, { header: 'Variasi / Nama File', width: 44, type: 'wrap' },
+    { header: 'Volume', width: 10 }, { header: 'Ukuran Sticker', width: 14 }, { header: 'Jenis Kemasan', width: 14 },
+    { header: 'Nomor Batch', width: 13 }, { header: 'Expired', width: 10 }, { header: 'Tanggal Produksi', type: 'date', width: 13 },
+    { header: 'Masa Simpan (bulan)', type: 'int', width: 11 }, { header: 'Qty (pcs)', type: 'int', width: 11 }, { header: 'Vendor Cetak', width: 20 },
+    { header: 'Status ACC Desainer', width: 13 }, { header: 'ACC Desainer oleh', width: 18 }, { header: 'Tanggal ACC Desainer', type: 'datetime', width: 17 },
+    { header: 'Status ACC Purchasing', width: 13 }, { header: 'ACC Purchasing oleh', width: 18 }, { header: 'Tanggal ACC Purchasing', type: 'datetime', width: 17 },
+    { header: 'Status Request', width: 16 }, { header: 'Tanggal Naik Cetak', type: 'date', width: 13 }, { header: 'Tanggal Terkirim', type: 'date', width: 13 },
+    { header: 'Batch dibuat oleh', width: 18 }, { header: 'Batch dibuat pada', type: 'datetime', width: 17 },
+    { header: 'Catatan Desain untuk Vendor', width: 36, type: 'wrap' }, { header: 'Link File Siap Cetak', type: 'link', width: 52 },
+  ];
+  const PKG = { sticker: 'Sticker / Label', flexible: 'Flexible Packaging', box: 'Box / Karton', other: 'Lainnya' };
+  const data = rows.map(x => {
+    const viaReq = x.source === 'request';
+    return [
+      viaReq ? x.number : '(tanpa request — menu Generator)', viaReq ? x.request_date : '', x.requester_name || '', x.division || '',
+      x.brand || '', x.product_code || '', x.product_name || '', x.variant_name || '', x.volume || '', x.dimension || '', PKG[x.package_type] || '',
+      x.batch_number || '', x.exp_code || '', x.prod_date || '', x.shelf_months || '', viaReq ? x.qty : '', viaReq ? (x.supplier || '') : '',
+      viaReq ? ACC_LABEL(x.des_decision) : '-', x.des_by || '', x.des_at || '',
+      viaReq ? ACC_LABEL(x.pur_decision) : '-', x.pur_by || '', x.pur_at || '',
+      viaReq ? (STATUS_LABEL[x.status] || x.status) : '-', x.printed_at || '', x.delivered_at || '',
+      x.generated_by || '', x.generated_at || '', x.vendor_note || '', x.final_link || (x.uuid ? `${base}/files/${x.uuid}` : ''),
+    ];
+  });
+  const sheets = [{ name: 'Data Batch & ACC', columns, rows: data }];
+  // Older history from the Google Sheet register (before the app; no ACC data there)
+  if (req.query.archive !== '0') {
+    const arch = (await sku.sheetBatches().catch(() => []))
+      .filter(b => !f.brand || b.brand.toLowerCase() === f.brand.toLowerCase())
+      .filter(b => !f.q || [b.brand, b.product, b.batch, b.supplier].some(v => String(v).toLowerCase().includes(f.q.toLowerCase())));
+    sheets.push({ name: 'Arsip Google Sheet', columns: [
+      { header: 'Brand', width: 14 }, { header: 'Nama Produk', width: 44, type: 'wrap' }, { header: 'Volume', width: 10 },
+      { header: 'Nomor Batch', width: 13 }, { header: 'Expired', width: 10 }, { header: 'Bulan Produksi', width: 13 },
+      { header: 'Urutan Produksi', type: 'int', width: 10 }, { header: 'Kode SKU', width: 9 }, { header: 'Qty', width: 12 }, { header: 'Vendor Cetak', width: 16 },
+    ], rows: arch.map(b => [b.brand, b.product, b.volume, b.batch, b.exp, sku.monthLabel(b.prod_month), b.seq, b.sku, b.qty, b.supplier]) });
+  }
+  const buf = require('./src/xlsx').buildXlsx(sheets);
+  const stamp = today();
+  res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.set('Content-Disposition', `attachment; filename="Data-Batch-Sticker-${stamp}.xlsx"`);
+  res.send(buf);
+}));
 
 // ---------- company letterhead & vendors ----------
 const COMPANY_KEYS = ['company_name', 'company_address', 'company_email', 'pr_city', 'pr_delivery_address'];

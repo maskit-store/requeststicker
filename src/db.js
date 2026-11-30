@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL CHECK (role IN ('admin','user','manager_desain','purchasing','desainer')),
+  role TEXT NOT NULL CHECK (role IN ('admin','user','manager_desain','purchasing','desainer','rnd')),
   division TEXT DEFAULT '',
   signature TEXT,
   active INTEGER NOT NULL DEFAULT 1,
@@ -171,6 +171,20 @@ CREATE INDEX IF NOT EXISTS idx_pr_request ON purchase_requests(request_id);
 `);
 
 // Lightweight migrations for databases created by earlier versions.
+// Older databases: the users.role CHECK constraint predates the R&D role — rebuild the table to allow it.
+{
+  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get()?.sql || '';
+  if (sql && !sql.includes("'rnd'")) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      db.exec('BEGIN');
+      db.exec(sql.replace(/CREATE TABLE (IF NOT EXISTS )?"?users"?/i, 'CREATE TABLE users_new').replace("'desainer')", "'desainer','rnd')"));
+      db.exec('INSERT INTO users_new SELECT * FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users;');
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys = ON'); }
+  }
+}
+
 function ensureColumn(table, column, ddl) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
   if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);

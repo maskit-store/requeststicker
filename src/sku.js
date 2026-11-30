@@ -77,7 +77,10 @@ async function sheetBatches() {
     const out = [];
     for (const r of rows || []) for (const cell of r) {
       for (const m of String(cell).matchAll(/BN\.?\s*(\d{2})(\d{2})(\d{2})([A-Z]\d{2})/g)) {
-        out.push({ batch: `${m[1]}${m[2]}${m[3]}${m[4]}`, prod_month: `20${m[2]}-${m[1]}`, seq: parseInt(m[3], 10), sku: m[4] });
+        const exp = /EXP\.?\s*([0-9]{2}-[0-9]{4})/.exec(String(cell));
+        out.push({ batch: `${m[1]}${m[2]}${m[3]}${m[4]}`, prod_month: `20${m[2]}-${m[1]}`, seq: parseInt(m[3], 10), sku: m[4],
+          exp: exp ? exp[1] : '', brand: (r[0] || '').trim(), product: (r[1] || '').trim(), volume: (r[2] || '').trim(),
+          qty: (r[4] || '').trim(), supplier: (r[5] || '').trim() });
       }
     }
     return out;
@@ -107,6 +110,36 @@ async function nextSeq(prodMonth, requestId) {
   const sheet = (await sheetBatches()).filter(b => b.prod_month === prodMonth).reduce((a, b) => Math.max(a, b.seq), 0);
   return { seq: Math.max(local, sheet) + 1, reason: `urutan produksi berikutnya di bulan ini (terakhir: ${Math.max(local, sheet) || '-'})` };
 }
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const monthLabel = ym => { const [y, m] = String(ym).split('-'); return `${MONTHS[+m - 1] || m} ${y}`; };
+// Batch numbers issued earlier for one SKU (app records + sheet register), newest production month / sequence first.
+async function productBatchHistory(sku, limit = 6) {
+  if (!SKU_RE.test(sku || '')) return [];
+  const seen = new Map();
+  for (const b of await sheetBatches()) {
+    if (b.sku !== sku) continue;
+    seen.set(b.batch, { batch: b.batch, exp: b.exp, prod_month: b.prod_month, seq: b.seq, qty: b.qty, supplier: b.supplier, source: 'Google Sheet', date: '' });
+  }
+  for (const r of db.prepare(`SELECT b.batch, b.exp, b.prod_month, b.seq, b.prod_date, b.created_at, b.created_by_name, i.qty, i.supplier, r.number
+      FROM batch_records b LEFT JOIN request_items i ON i.id = b.request_item_id LEFT JOIN requests r ON r.id = b.request_id
+      WHERE b.sku_code = ?`).all(sku)) {
+    seen.set(r.batch, { batch: r.batch, exp: r.exp, prod_month: r.prod_month, seq: r.seq, qty: r.qty ? `${r.qty} pcs` : '', supplier: r.supplier || '',
+      source: r.number ? `Aplikasi · ${r.number}` : 'Aplikasi', date: r.prod_date || '', by: r.created_by_name || '' });
+  }
+  return [...seen.values()]
+    .sort((a, b) => b.prod_month.localeCompare(a.prod_month) || b.seq - a.seq)
+    .slice(0, limit)
+    .map(x => ({ ...x, month_label: monthLabel(x.prod_month) }));
+}
+// Last production sequence used in a month across all products (what the next run continues from).
+async function monthLastBatch(prodMonth) {
+  const local = db.prepare('SELECT batch, seq, sku_code FROM batch_records WHERE prod_month = ? ORDER BY seq DESC LIMIT 1').get(prodMonth);
+  const sheet = (await sheetBatches()).filter(b => b.prod_month === prodMonth).sort((a, b) => b.seq - a.seq)[0];
+  const best = [local && { batch: local.batch, seq: local.seq }, sheet && { batch: sheet.batch, seq: sheet.seq, product: sheet.product }]
+    .filter(Boolean).sort((a, b) => b.seq - a.seq)[0];
+  return best ? { ...best, month_label: monthLabel(prodMonth) } : { seq: 0, month_label: monthLabel(prodMonth) };
+}
+
 async function batchExists(batch) {
   if (db.prepare('SELECT 1 FROM batch_records WHERE batch = ?').get(batch)) return 'aplikasi';
   if ((await sheetBatches()).some(b => b.batch === batch)) return 'Google Sheet (Nomor Batch)';
@@ -179,6 +212,6 @@ async function flushOutbox() {
 }
 
 module.exports = {
-  SHEET_ID, BRAND_TAB, SKU_RE, buildBatch, buildExp, nextSeq, batchExists, nextSkuCode, nextProductCode,
+  SHEET_ID, BRAND_TAB, SKU_RE, buildBatch, productBatchHistory, monthLastBatch, monthLabel, sheetBatches, buildExp, nextSeq, batchExists, nextSkuCode, nextProductCode,
   applySeedSkuMap, sheetWebhook, callWebhook, queueSheet, flushOutbox, setSetting, skuToInt, intToSku, parseCsv,
 };

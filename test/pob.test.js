@@ -165,3 +165,28 @@ test('design team edits item details, vendor note and final link without touchin
   assert.strictEqual(pr.items[0].vendor_note, 'Bahan vinyl glossy, kiss-cut');
   assert.strictEqual(pr.items[0].final_link, 'https://drive.google.com/file/d/1FinalFileAbcdefghij/view');
 });
+
+test('R&D role: batch history page data + Excel export; generator shows production-sequence history', async () => {
+  const a = await login('admin', 'admin123');
+  const created = await a('/api/users', { username: 'rnd1', name: 'Tim R&D', role: 'rnd', division: 'R&D', password: 'rahasia123' });
+  assert.strictEqual(created.status, 200);
+  const r = await login('rnd1', 'rahasia123');
+  const rows = (await r('/api/batch-data')).data;
+  assert.ok(Array.isArray(rows));
+  const res = await fetch(base + '/api/batch-data/export?archive=0', { headers: { cookie: (await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'rnd1', password: 'rahasia123' }) })).headers.get('set-cookie').split(';')[0] } });
+  assert.strictEqual(res.status, 200);
+  assert.match(res.headers.get('content-type'), /spreadsheetml/);
+  const buf = Buffer.from(await res.arrayBuffer());
+  assert.strictEqual(buf.slice(0, 2).toString(), 'PK');
+  assert.ok(buf.includes(Buffer.from('xl/worksheets/sheet1.xml')));
+  // regular users cannot download it
+  assert.strictEqual((await (await login('user'))('/api/batch-data')).status, 403);
+  // batch plan carries last-sequence info
+  const d = await login('desainer');
+  const p = (await d('/api/products?q=M141')).data[0];
+  const v = (await d('/api/products/' + p.id)).data.variants[0];
+  const plan = (await d(`/api/variants/${v.id}/batch-plan?prod_date=2026-12-01`)).data;
+  assert.ok(Array.isArray(plan.history));
+  assert.ok(plan.month_last && 'seq' in plan.month_last);
+  assert.strictEqual(plan.month_last.month_label, 'Des 2026');
+});
