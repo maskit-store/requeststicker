@@ -1035,13 +1035,13 @@ function openGenerator({ variantId, title, itemId, onDone }) {
     <div><div class="muted small">Sticker</div><b>${esc(title)}</b></div>
     <div class="callout" id="g-detect"><span class="spin"></span> Membaca nomor batch & expired yang ada di file sticker…</div>
     <div class="callout small">Sesuai POB <b>Sistem Penomoran Batch</b>: cukup isi <b>tanggal produksi</b> dan <b>masa simpan (bulan)</b>.
-      Nomor batch = <span class="mono">bulan·tahun·urutan produksi·kode SKU</span>; expired = tanggal produksi + masa simpan + 1 bulan cadangan.</div>
+      Nomor batch = <span class="mono">bulan·tahun·urutan produksi·kode SKU</span> (urutan produksi berlanjut per produk sepanjang tahun, kembali ke 01 di tahun baru); expired = tanggal produksi + masa simpan + 1 bulan cadangan.</div>
     <div class="grid2">
       <label class="f">Tanggal produksi<input class="input" type="date" id="g-date" value="${todayStr}"></label>
       <label class="f">Kategori produk <span class="hint">ketentuan masa simpan</span><select class="input" id="g-cat"><option value="">Memuat…</option></select></label>
       <label class="f">Masa simpan <span class="hint">bulan — bisa diubah</span><input class="input" type="number" min="1" max="120" id="g-shelf" placeholder="36"></label>
       <div class="callout small" id="g-catnote" style="grid-column:1/-1;display:none"></div>
-      <label class="f">Urutan produksi di bulan ini <span class="hint" id="g-seqhint">otomatis</span><input class="input" type="number" min="1" max="99" id="g-seq"></label>
+      <label class="f">Urutan produksi produk ini (tahun berjalan) <span class="hint" id="g-seqhint">otomatis</span><input class="input" type="number" min="1" max="99" id="g-seq"></label>
       <label class="f">Kode SKU produk <span class="hint" id="g-skuhint">dari Google Sheet</span><input class="input mono" id="g-sku" maxlength="3" placeholder="mis. A01" autocomplete="off"></label>
       <div class="seqinfo" id="g-seqinfo" style="grid-column:1/-1"></div>
     </div>
@@ -1098,14 +1098,14 @@ function openGenerator({ variantId, title, itemId, onDone }) {
       if (!seqTouched) $('#g-seq', m.el).value = p.seq;
       $('#g-seqhint', m.el).textContent = p.seq_suggestion ? `saran: ${p.seq_suggestion.seq}` : '';
       const pad2 = n => String(n).padStart(2, '0');
-      const h = p.history || [], last = h[0], ml = p.month_last || {};
+      const h = p.history || [], last = h[0], yl = p.year_last;
       $('#g-seqinfo', m.el).innerHTML = `
         <div class="seq-cards">
           <div class="seq-card"><div class="k">Produk ini terakhir diproduksi</div>
             ${last ? `<div class="v mono">BN. ${esc(last.batch)}</div><div class="s">Produksi ke-<b>${pad2(last.seq)}</b> · ${esc(last.month_label)}${last.qty ? ' · ' + esc(last.qty) : ''}</div>`
               : `<div class="v">Belum ada</div><div class="s">${p.sku_code ? 'Belum pernah diberi nomor batch untuk SKU ' + esc(p.sku_code) : 'Isi Kode SKU dulu'}</div>`}</div>
-          <div class="seq-card"><div class="k">Urutan terakhir ${esc(ml.month_label || 'bulan ini')} (semua produk)</div>
-            <div class="v mono">${ml.seq ? pad2(ml.seq) : '—'}</div><div class="s">${ml.batch ? 'BN. ' + esc(ml.batch) + (ml.product ? ' · ' + esc(ml.product) : '') : 'Belum ada produksi di bulan ini'}</div></div>
+          <div class="seq-card"><div class="k">Urutan terakhir produk ini di tahun ${esc(p.year || '')}</div>
+            <div class="v mono">${yl ? pad2(yl.seq) : '—'}</div><div class="s">${yl ? 'BN. ' + esc(yl.batch) + ' · ' + esc(yl.month_label) + ' · ' + esc(yl.source) : 'Belum ada produksi di tahun ' + esc(p.year || '') + ' → mulai dari 01'}</div></div>
           <div class="seq-card hl"><div class="k">Saran urutan berikutnya</div>
             <div class="v mono">${p.seq_suggestion ? pad2(p.seq_suggestion.seq) : '—'}</div><div class="s">${esc(p.seq_suggestion?.reason || '')}</div></div>
         </div>
@@ -1118,7 +1118,7 @@ function openGenerator({ variantId, title, itemId, onDone }) {
       el.innerHTML = p.error ? `<div class="callout err">${esc(p.error)}</div>` : `
         <div class="plan-box"><div><div class="muted small">Nomor batch</div><div class="big mono">BN. ${esc(p.batch)}</div></div>
           <div><div class="muted small">Expired</div><div class="big mono">EXP. ${esc(p.exp)}</div></div></div>
-        <div class="small muted">${esc(p.batch.slice(0, 2))} = bulan produksi · ${esc(p.batch.slice(2, 4))} = tahun · ${esc(p.batch.slice(4, 6))} = produksi ke-${+p.batch.slice(4, 6)} bulan ini · ${esc(p.batch.slice(6))} = kode SKU.
+        <div class="small muted">${esc(p.batch.slice(0, 2))} = bulan produksi · ${esc(p.batch.slice(2, 4))} = tahun · ${esc(p.batch.slice(4, 6))} = produksi ke-${+p.batch.slice(4, 6)} produk ini di tahun ${esc(p.prod_date.slice(0, 4))} · ${esc(p.batch.slice(6))} = kode SKU.
           Expired = ${esc(p.prod_date.slice(5, 7))}-${esc(p.prod_date.slice(0, 4))} + ${p.shelf_months} bulan + 1 bulan cadangan.</div>
         ${p.duplicate ? `<div class="callout warn">Nomor batch ini <b>sudah pernah dipakai</b> (tercatat di ${esc(p.duplicate)}). Ganti urutan produksi bila ini produksi yang berbeda.</div>` : ''}`;
     } catch (e) { if (my === reqNo) el.innerHTML = `<div class="callout err">${esc(e.message)}</div>`; }

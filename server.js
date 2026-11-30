@@ -490,12 +490,11 @@ app.get('/api/variants/:id/batch-plan', auth('admin', 'desainer'), wrap(async (r
   const savedMonths = !qCat && p.shelf_category && p.shelf_months ? p.shelf_months : 0;
   const prodDate = /^\d{4}-\d{2}-\d{2}$/.test(req.query.prod_date || '') ? req.query.prod_date : today();
   const itemId = Number(req.query.request_item_id) || 0;
-  const requestId = itemId ? db.prepare('SELECT request_id FROM request_items WHERE id = ?').get(itemId)?.request_id : 0;
   const shelf = parseInt(req.query.shelf_months, 10) || savedMonths || categoryMonths;
   const seq = parseInt(req.query.seq, 10) || 0;
-  const sugg = await sku.nextSeq(prodDate.slice(0, 7), requestId);
-  const useSeq = seq || sugg.seq;
   const code = (str(req.query.sku_code, 3).toUpperCase() || p.sku_code || '');
+  const sugg = await sku.nextSeq(prodDate, code, itemId); // per product, continuing through the production year
+  const useSeq = seq || sugg.seq;
   let batch = '', exp = '', error = '';
   try { exp = sku.buildExp(prodDate, shelf); batch = sku.buildBatch({ prodDate, seq: useSeq, sku: code }); }
   catch (e) { error = e.message; }
@@ -505,7 +504,7 @@ app.get('/api/variants/:id/batch-plan', auth('admin', 'desainer'), wrap(async (r
     categories: shelfLife.CATEGORIES, category, category_months: categoryMonths, category_source: qCat ? 'chosen' : p.shelf_category ? 'saved' : 'suggested',
     suggestion: { ...suggestion, label: shelfLife.BY_ID[suggestion.id].label, years: shelfLife.BY_ID[suggestion.id].years },
     batch, exp, error, duplicate: usedIn && !mine ? usedIn : null,
-    history: await sku.productBatchHistory(code, 6), month_last: await sku.monthLastBatch(prodDate.slice(0, 7)) });
+    history: await sku.productBatchHistory(code, 6), year: prodDate.slice(0, 4), year_last: sugg.last });
 }));
 
 app.post('/api/variants/:id/generate', auth('admin', 'desainer'), wrap(async (req, res) => {

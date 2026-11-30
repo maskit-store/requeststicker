@@ -187,6 +187,20 @@ test('R&D role: batch history page data + Excel export; generator shows producti
   const v = (await d('/api/products/' + p.id)).data.variants[0];
   const plan = (await d(`/api/variants/${v.id}/batch-plan?prod_date=2026-12-01`)).data;
   assert.ok(Array.isArray(plan.history));
-  assert.ok(plan.month_last && 'seq' in plan.month_last);
-  assert.strictEqual(plan.month_last.month_label, 'Des 2026');
+  assert.strictEqual(plan.year, '2026');
+  assert.ok('year_last' in plan);
+  // sequence is per product and continues through the year: generating once makes the next suggestion 02
+  assert.strictEqual(plan.seq, 1);
+});
+
+test('production sequence continues per product through the year and restarts in a new year', async () => {
+  const { db } = require('../src/db');
+  const ins = db.prepare('INSERT INTO batch_records(batch, exp, sku_code, prod_month, seq, prod_date, shelf_months) VALUES(?,?,?,?,?,?,?)');
+  ins.run('032603Z99', '04-2029', 'Z99', '2026-03', 3, '2026-03-10', 36);
+  ins.run('062601Z98', '07-2029', 'Z98', '2026-06', 1, '2026-06-10', 36); // other product does not count
+  assert.strictEqual((await sku.nextSeq('2026-12-01', 'Z99')).seq, 4);
+  assert.strictEqual((await sku.nextSeq('2026-03-20', 'Z99')).seq, 4);
+  assert.strictEqual((await sku.nextSeq('2027-01-05', 'Z99')).seq, 1);
+  assert.strictEqual((await sku.nextSeq('2026-12-01', 'Z98')).seq, 2);
+  assert.strictEqual((await sku.nextSeq('2026-12-01', 'Z97')).seq, 1);
 });
