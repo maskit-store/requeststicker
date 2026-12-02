@@ -16,7 +16,19 @@ function fmtDate(s, time = false) {
   return d.toLocaleString('id-ID', o);
 }
 const thumbUrl = (id, sz = 600) => id ? `/api/thumb/${encodeURIComponent(id)}?sz=${sz}` : '';
-const bgThumb = (id, sz) => id ? `style="background-image:url('${thumbUrl(id, sz)}')"` : '';
+// Thumbnails load only when they scroll into view (data-bg → background-image), so a long list of
+// stickers does not fire dozens of image requests at once.
+const bgThumb = (id, sz) => id ? `data-bg="${thumbUrl(id, sz)}"` : '';
+const thumbIO = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+  for (const e of entries) if (e.isIntersecting) { const el = e.target; el.style.backgroundImage = `url('${el.dataset.bg}')`; el.removeAttribute('data-bg'); thumbIO.unobserve(el); }
+}, { rootMargin: '300px' }) : null;
+function watchThumbs(root = document) {
+  for (const el of root.querySelectorAll('[data-bg]')) {
+    if (thumbIO) thumbIO.observe(el); else { el.style.backgroundImage = `url('${el.dataset.bg}')`; el.removeAttribute('data-bg'); }
+  }
+}
+new MutationObserver(muts => { for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.dataset && n.dataset.bg) watchThumbs(n.parentNode || document); else watchThumbs(n); } })
+  .observe(document.documentElement, { childList: true, subtree: true });
 const ICON = {
   ruler: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 17 17 3l4 4L7 21z"/><path d="m7 13 2 2m1-5 2 2m1-5 2 2"/></svg>',
   search: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
@@ -395,7 +407,7 @@ function attachSuggest(input, { params = () => ({}), onPick, onCorrect }) {
     }
     box.innerHTML = (dym ? `<button type="button" class="sg-dym" data-dym="${esc(dym)}">Mungkin maksud Anda: <b>${esc(dym)}</b></button>` : '') +
       items.map((p, i) => `<button type="button" class="sg-item" data-i="${i}">
-        <span class="thumb" ${bgThumb(p.thumb_file_id, 120)}></span>
+        <span class="thumb" ${bgThumb(p.thumb_file_id, 300)}></span>
         <span class="sg-t"><b>${mark(p.name, dym || q)}</b><small>${esc(p.code ? p.code + ' · ' : '')}${esc(p.brand_name)}${p.dimensions ? ' · ' + esc(p.dimensions.split(' | ')[0]) : ''}</small></span></button>`).join('');
     box.classList.remove('hidden');
     active = -1;
@@ -856,11 +868,13 @@ function renderRequestModal(m, r, reload) {
         ${it.vendor_note ? `<div class="vnote"><b>Catatan desain untuk vendor:</b> ${esc(it.vendor_note)}</div>` : ''}
         <div class="row small" style="margin-top:4px">${it.drive_link ? `<a href="${esc(it.drive_link)}" target="_blank" rel="noopener">${ICON.drive} File mentah</a>` : ''}
         ${it.final_link ? `<a href="${esc(it.final_link)}" target="_blank" rel="noopener"><b>${ICON.pdf} File siap cetak</b> <span class="muted">(link dari desainer)</span></a>`
+          : (it.batches || []).length > 1 ? `<span><b>${ICON.pdf} ${it.batches.length} file siap cetak</b> <span class="muted">(lihat kolom Batch)</span></span>`
           : it.generated_uuid ? `<a href="/files/${esc(it.generated_uuid)}/${encodeURIComponent(it.generated_name)}" target="_blank" rel="noopener"><b>${ICON.pdf} File siap cetak</b></a>` : ''}</div>
         ${it.design_edited_by ? `<div class="small muted">Diedit tim desain: ${esc(it.design_edited_by)} · ${fmtDate(it.design_edited_at, true)}</div>` : ''}</td>
       <td data-label="Ukuran">${it.dimension ? `<span class="dim">${esc(it.dimension)}</span>` : '-'}${it.orig_dimension && it.orig_dimension !== it.dimension ? `<div class="small muted">semula: <s>${esc(it.orig_dimension)}</s></div>` : ''}</td>
       <td data-label="Jumlah"><b>${fmtNum(it.qty)}</b> pcs</td><td data-label="Supplier"><div>${supHtml(it.supplier)}</div>${canPR && editable ? `<button class="btn sm ${it.supplier === UNDECIDED ? 'accent' : 'ghost'}" data-sup="${it.id}" style="margin-top:4px">${it.supplier === UNDECIDED ? 'Pilih supplier' : 'Ubah'}</button>` : ''}</td>
       <td data-label="Batch / Exp" class="mono small" style="white-space:nowrap">${it.batch_mode === 'none' ? '<span class="tag nobatch" style="font-family:inherit">Tanpa batch & expired</span>'
+        : (it.batches || []).length > 1 ? `<div style="font-family:inherit" class="small"><b>${it.batches.length} batch</b></div>${it.batches.map(b => `<div>${esc(b.batch)} · ${esc(b.exp)} · <span style="font-family:inherit">${fmtNum(b.qty || 0)} pcs</span>${b.uuid ? ` <a href="/files/${esc(b.uuid)}" target="_blank" rel="noopener" style="font-family:inherit">PDF</a>` : ''}</div>`).join('')}`
         : it.batch_number || it.exp_code ? `BN ${esc(it.batch_number || '-')}<br>EXP ${esc(it.exp_code || '-')}`
         : `<span class="${it.design_ready ? 'muted' : 'tag warn'}" style="font-family:inherit">Belum diproses desain</span>`}</td>
       ${actCol ? `<td><div class="stack" style="gap:6px">${canGen ? (it.variant_id && it.file_type === 'pdf' ? `<button class="btn sm ${it.design_ready ? '' : 'primary'}" data-gen="${it.id}">${it.generated_uuid ? 'Ubah' : 'Proses'} Batch & File Cetak</button>`
@@ -911,7 +925,7 @@ function renderRequestModal(m, r, reload) {
   $$('[data-gen]', m.el).forEach(b => b.onclick = () => {
     const it = r.items.find(x => x.id === +b.dataset.gen);
     if (!it.variant_id) return toast('Sticker asli sudah tidak ada di katalog.', true);
-    openGenerator({ variantId: it.variant_id, title: `${it.product_code ? it.product_code + '. ' : ''}${it.product_name} — ${it.variant_name}`, itemId: it.id, onDone: reload });
+    openGenerator({ variantId: it.variant_id, title: `${it.product_code ? it.product_code + '. ' : ''}${it.product_name} — ${it.variant_name}`, itemId: it.id, qty: it.qty, batches: it.batches, onDone: reload });
   });
   $('#sign', m.el)?.addEventListener('click', () => {
     const pendingItems = r.items.filter(i => !i.design_ready);
@@ -1041,7 +1055,7 @@ function addMonthsLabel(prodDate, months) {
   const t = +m[1] * 12 + (+m[2] - 1) + n + 1;
   return `${String(t % 12 + 1).padStart(2, '0')}-${Math.floor(t / 12)}`;
 }
-function openGenerator({ variantId, title, itemId, onDone }) {
+function openGenerator({ variantId, title, itemId, qty = 0, batches = [], onDone }) {
   const isAdmin = state.user.role === 'admin';
   const todayStr = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const m = modal('Nomor Batch & File Cetak', `
@@ -1063,6 +1077,16 @@ function openGenerator({ variantId, title, itemId, onDone }) {
       <div class="seqinfo" id="g-seqinfo" style="grid-column:1/-1"></div>
     </div>
     <div class="plan" id="g-plan"><span class="spin"></span></div>
+    ${itemId && qty ? `<div class="splitbox">
+      <div class="row between"><b>Pembagian batch</b><span class="small muted">Jumlah request: <b>${fmtNum(qty)} pcs</b></span></div>
+      <div class="small muted">Satu request bisa dicetak dengan beberapa nomor batch (mis. ${fmtNum(qty)} pcs → beberapa batch). Isi jumlah batch, atau pcs per batch lalu klik <b>Bagi rata</b>; jumlah pcs, tanggal produksi & urutan tiap batch tetap bisa diubah.</div>
+      <div class="row" style="align-items:flex-end">
+        <label class="f" style="max-width:150px">Jumlah batch<input class="input" type="number" id="g-nparts" min="1" max="50" value="1"></label>
+        <label class="f" style="max-width:180px">atau pcs per batch<input class="input" type="number" id="g-per" min="1" placeholder="mis. 1000"></label>
+        <button class="btn sm" type="button" id="g-even">Bagi rata</button>
+      </div>
+      <div id="g-parts"></div>
+    </div>` : ''}
     ${isAdmin ? `<details class="small"><summary>Isi manual (khusus admin, di luar aturan POB)</summary>
       <div class="grid2" style="margin-top:8px">
         <label class="f">Nomor batch<input class="input mono" id="g-mbatch" autocomplete="off"></label>
@@ -1167,7 +1191,75 @@ function openGenerator({ variantId, title, itemId, onDone }) {
   $('#g-sku', m.el).oninput = e => { e.target.value = e.target.value.toUpperCase(); later(); };
   refresh();
 
+  // ---- split production into several batches ----
+  const p3 = n => String(n).padStart(3, '0');
+  let parts = [];           // [{ qty, date, seq, touchedDate, touchedSeq }]
+  const buildBN = (date, seq) => {
+    const sku = $('#g-sku', m.el).value.trim().toUpperCase();
+    const mm = (date || '').slice(5, 7), yy = (date || '').slice(2, 4);
+    return /^[A-Z]\d{2}$/.test(sku) && mm && +seq > 0 ? `${p3(+seq)}${mm}${yy}${sku}` : '—';
+  };
+  function splitEven(n) {
+    n = Math.max(1, Math.min(50, parseInt(n, 10) || 1));
+    const base = Math.floor(qty / n), rest = qty - base * n;
+    const old = parts;
+    parts = Array.from({ length: n }, (_, i) => ({ qty: base + (i < rest ? 1 : 0), date: old[i]?.touchedDate ? old[i].date : '', seq: old[i]?.touchedSeq ? old[i].seq : '', touchedDate: !!old[i]?.touchedDate, touchedSeq: !!old[i]?.touchedSeq }));
+    renderParts();
+  }
+  function renderParts() {
+    const box = $('#g-parts', m.el);
+    if (!box) return;
+    if (parts.length <= 1) { box.innerHTML = ''; return; }
+    const d0 = $('#g-date', m.el).value, s0 = +$('#g-seq', m.el).value || 1, shelf = $('#g-shelf', m.el).value;
+    parts.forEach((pt, i) => { if (!pt.touchedDate) pt.date = d0; if (!pt.touchedSeq) pt.seq = s0 + i; });
+    const total = parts.reduce((a, pt) => a + (+pt.qty || 0), 0);
+    const bns = parts.map(pt => buildBN(pt.date, pt.seq));
+    const dup = bns.filter((b, i) => b !== '—' && bns.indexOf(b) !== i).length;
+    box.innerHTML = `<div class="table-wrap"><table class="t mini parts-t"><thead><tr><th>#</th><th>Jumlah (pcs)</th><th>Tanggal produksi</th><th>Urutan</th><th>Nomor batch</th><th>Expired</th></tr></thead><tbody>
+      ${parts.map((pt, i) => `<tr><td>${i + 1}</td>
+        <td><input class="input" type="number" min="1" data-pq="${i}" value="${esc(pt.qty)}"></td>
+        <td><input class="input" type="date" data-pd="${i}" value="${esc(pt.date)}"></td>
+        <td><input class="input" type="number" min="1" max="999" data-ps="${i}" value="${esc(pt.seq)}"></td>
+        <td class="mono"><b>${esc(bns[i])}</b></td><td class="mono">${esc(addMonthsLabel(pt.date, shelf) || '—')}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="row between small"><span>Total: <b style="color:${total === qty ? 'var(--ok)' : 'var(--danger)'}">${fmtNum(total)}</b> / ${fmtNum(qty)} pcs${total === qty ? ' ✓' : ` — ${total > qty ? 'kelebihan' : 'kurang'} ${fmtNum(Math.abs(qty - total))} pcs`}</span>
+        ${dup ? '<span style="color:var(--danger)">Ada nomor batch yang sama — ubah urutan/tanggal.</span>' : `<span class="muted">${parts.length} file siap cetak akan dibuat (satu per batch).</span>`}</div>`;
+    $$('[data-pq]', box).forEach(inp => inp.onchange = () => { parts[+inp.dataset.pq].qty = inp.value; renderParts(); });
+    $$('[data-pd]', box).forEach(inp => inp.onchange = () => { Object.assign(parts[+inp.dataset.pd], { date: inp.value, touchedDate: true }); renderParts(); });
+    $$('[data-ps]', box).forEach(inp => inp.onchange = () => { Object.assign(parts[+inp.dataset.ps], { seq: inp.value, touchedSeq: true }); renderParts(); });
+  }
+  if ($('#g-nparts', m.el)) {
+    $('#g-nparts', m.el).onchange = e => splitEven(e.target.value);
+    $('#g-even', m.el).onclick = () => {
+      const per = parseInt($('#g-per', m.el).value, 10);
+      const n = per > 0 ? Math.ceil(qty / per) : (parseInt($('#g-nparts', m.el).value, 10) || 1);
+      $('#g-nparts', m.el).value = n;
+      if (per > 0) {
+        parts = Array.from({ length: n }, (_, i) => ({ qty: i < n - 1 ? per : qty - per * (n - 1), date: '', seq: '' }));
+        renderParts();
+      } else splitEven(n);
+    };
+    for (const id of ['#g-date', '#g-seq', '#g-shelf', '#g-sku']) $(id, m.el).addEventListener('input', () => setTimeout(renderParts, 0));
+    if (batches && batches.length > 1) { // re-open an item that was already split
+      parts = batches.map(b => ({ qty: b.qty, date: b.prod_date || '', seq: parseInt(String(b.batch).slice(0, 3), 10) || '', touchedDate: true, touchedSeq: true }));
+      $('#g-nparts', m.el).value = parts.length;
+      setTimeout(renderParts, 0);
+    }
+  }
+
   function showResult(r) {
+    if (r.parts && r.parts.length > 1) {
+      $('#g-result', m.el).innerHTML = `
+        <div class="callout ok"><b>${r.parts.length} file siap cetak berhasil dibuat</b> — total ${fmtNum(r.parts.reduce((a, x) => a + (x.qty || 0), 0))} pcs.
+          <br><span class="small">✅ Kualitas cetak tiap file dicek otomatis (gambar & ukuran halaman identik dengan file asli).</span></div>
+        <div class="table-wrap"><table class="t mini"><thead><tr><th>#</th><th>Nomor batch</th><th>Expired</th><th>Jumlah</th><th>File</th></tr></thead><tbody>
+          ${r.parts.map((x, i) => `<tr><td>${i + 1}</td><td class="mono"><b>${esc(x.batch)}</b></td><td class="mono">${esc(x.exp)}</td><td>${fmtNum(x.qty)} pcs</td>
+            <td><a class="btn sm" href="/files/${esc(x.uuid)}?download=1">${ICON.pdf} Download</a> <a class="small" href="/files/${esc(x.uuid)}" target="_blank" rel="noopener">buka</a></td></tr>`).join('')}
+        </tbody></table></div>`;
+      toast(`${r.parts.length} file siap cetak dibuat`);
+      onDone && onDone();
+      return;
+    }
     const q = r.quality;
     $('#g-result', m.el).innerHTML = `
       <div class="callout ok"><b>${r.batch || r.exp ? 'File siap cetak berhasil dibuat.' : 'File siap cetak TANPA nomor batch & expired berhasil dibuat.'}</b>
@@ -1177,7 +1269,8 @@ function openGenerator({ variantId, title, itemId, onDone }) {
       <div class="row"><a class="btn primary" href="/files/${esc(r.uuid)}?download=1">${ICON.pdf} Download PDF</a><a class="btn" href="/files/${esc(r.uuid)}" target="_blank" rel="noopener">Buka di tab baru</a>
         <button class="btn" type="button" id="g-copy">Salin link</button><span class="muted small">${(r.size / 1024 / 1024).toFixed(2)} MB</span></div>
       <div class="mono small" style="word-break:break-all">${esc(r.url)}</div>
-      <iframe class="preview-frame" src="/files/${esc(r.uuid)}#view=FitH" title="Pratinjau PDF"></iframe>`;
+      <div id="g-prev"><button class="btn sm" type="button" id="g-prevbtn">Tampilkan pratinjau PDF</button></div>`;
+    $('#g-prevbtn', m.el).onclick = () => { $('#g-prev', m.el).innerHTML = `<iframe class="preview-frame" src="/files/${esc(r.uuid)}#view=FitH" title="Pratinjau PDF"></iframe>`; };
     $('#g-copy', m.el).onclick = () => navigator.clipboard.writeText(r.url).then(() => toast('Link disalin'));
     toast('File siap cetak dibuat');
     onDone && onDone();
@@ -1189,6 +1282,14 @@ function openGenerator({ variantId, title, itemId, onDone }) {
     }
     const body = { prod_date: $('#g-date', m.el).value, shelf_months: $('#g-shelf', m.el).value, seq: $('#g-seq', m.el).value, shelf_category: $('#g-cat', m.el).value,
       sku_code: $('#g-sku', m.el).value.trim(), request_item_id: itemId };
+    if (parts.length > 1) {
+      const total = parts.reduce((a, pt) => a + (+pt.qty || 0), 0);
+      if (total !== qty) throw new Error(`Total pembagian ${fmtNum(total)} pcs harus sama dengan jumlah request ${fmtNum(qty)} pcs.`);
+      body.parts = parts.map(pt => ({ qty: +pt.qty, prod_date: pt.date, seq: +pt.seq }));
+      const r = await api(`/api/variants/${variantId}/generate`, { method: 'POST', body });
+      showResult(r);
+      return;
+    }
     if (plan?.duplicate) {
       if (!confirm(`Nomor batch ${plan.batch} sudah pernah dipakai (${plan.duplicate}). Tetap gunakan nomor yang sama?`)) return;
       body.allow_duplicate = true;
@@ -1582,7 +1683,7 @@ async function viewBatchData(main) {
       ${rows.map(r => `<tr>
         <td class="cell-main"><div class="small muted">${esc(r.brand || '')}</div><b>${esc(r.product_code ? r.product_code + '. ' : '')}${esc(r.product_name || '')}</b>
           <div class="small">${esc(r.variant_name || '')}${r.volume ? ' · ' + esc(r.volume) : ''}${r.dimension ? ` · <span class="dim">${esc(r.dimension)}</span>` : ''}</div></td>
-        <td data-label="Batch / Exp" class="mono small" style="white-space:nowrap">${r.batch_mode === 'none' ? '<span class="tag nobatch" style="font-family:inherit">Tanpa batch & expired</span>' : `BN ${esc(r.batch_number || '-')}<br>EXP ${esc(r.exp_code || '-')}`}${r.prod_date ? `<div class="muted" style="font-family:inherit">Produksi ${fmtDate(r.prod_date)}</div>` : ''}</td>
+        <td data-label="Batch / Exp" class="mono small" style="white-space:nowrap">${r.batch_mode === 'none' ? '<span class="tag nobatch" style="font-family:inherit">Tanpa batch & expired</span>' : `BN ${esc(r.batch_number || '-')}<br>EXP ${esc(r.exp_code || '-')}`}${r.prod_date ? `<div class="muted" style="font-family:inherit">Produksi ${fmtDate(r.prod_date)}</div>` : ''}${r.part_label ? `<div class="muted" style="font-family:inherit">Batch ${esc(r.part_label)} dari ${fmtNum(r.item_qty)} pcs</div>` : ''}</td>
         <td data-label="Qty">${r.source === 'request' ? `<b>${fmtNum(r.qty)}</b> pcs` : '-'}</td>
         <td data-label="Vendor">${r.source === 'request' ? esc(r.supplier || '-') : '-'}</td>
         <td data-label="Request">${r.source === 'request' ? `<a href="#" data-open-req="${r.request_id}" class="mono">${esc(r.number)}</a><div class="small muted">${fmtDate(r.request_date)} · ${esc(r.requester_name || '')}</div>` : '<span class="small muted">Tanpa request (menu Generator)</span>'}</td>

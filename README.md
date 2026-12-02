@@ -79,6 +79,7 @@ Folder arsip vendor (`1. Vendor - …`) diabaikan. Snapshot awal ada di `seed/dr
 - Kode SKU dibaca dari Google Sheet *Numerik Sticker* (`seed/sku-map.json` sebagai salinan awal). Produk baru otomatis mendapat Kode Numerik & Kode SKU berikutnya dan ditulis ke sheet lewat Apps Script — lihat `PANDUAN-GOOGLE-SHEET.md`.
 - **Kualitas cetak dijaga**: setiap file hasil dibandingkan dengan file asli — seluruh gambar harus identik byte-per-byte (resolusi, kompresi, ruang warna) dan ukuran halaman (Media/Trim/Bleed box) sama; jika tidak, file ditolak.
 - Purchase Request ke vendor hanya memuat link **file jadi** (URL lengkap, tidak terpotong), tanpa file mentah/master Drive.
+- **Pembagian batch**: tim desain dapat membagi satu item request (mis. 10.000 pcs) menjadi beberapa batch (mis. 4 × 2.500 pcs) — tiap batch punya nomor batch, expired, qty, dan file siap cetak sendiri; ikut tercantum di Purchase Request, ringkasan PDF, dan data R&D (satu baris per batch).
 - **Kemasan tanpa batch & expired**: hilangkan centang di generator → semua tulisan BN/EXP (termasuk labelnya) dihapus dari file siap cetak. ACC Desainer & Purchasing baru bisa dilakukan setelah setiap sticker diproses (batch atau tanpa batch).
 - Generator menampilkan **riwayat urutan produksi**: batch terakhir produk tersebut, urutan terakhir produk itu di tahun produksi, dan 6 nomor batch terakhir produk itu (aplikasi + tab Nomor Batch).
 - Role **R&D** (`rnd`): menu **Data Batch & ACC** untuk melihat & mengunduh Excel seluruh sticker yang sudah diberi nomor batch, beserta status/tanggal ACC Desainer & Purchasing, qty, tanggal request, dan vendor. Sheet kedua berisi arsip dari Google Sheet. Akun `rnd` dibuat otomatis sekali bila `DEFAULT_PASSWORD` diisi di `.env`.
@@ -92,3 +93,10 @@ Folder arsip vendor (`1. Vendor - …`) diabaikan. Snapshot awal ada di `seed/dr
 ```bash
 npm test
 ```
+
+## Performa
+
+- PDF diproses di *worker thread* (`src/pdfWorker.js`) sehingga generate file besar tidak membuat aplikasi lambat untuk pengguna lain.
+- Respons API & aset (app.js, app.css) dikompres gzip; aset divalidasi dengan ETag (304) — `src/perf.js`.
+- Thumbnail dimuat saat terlihat di layar (lazy-load), disimpan di cache browser 7 hari, dan dipanaskan di background setelah start/sinkron.
+- File PDF sumber dari Google Drive dipakai ulang (≤10 menit) antara deteksi dan generate; hasil deteksi di-cache.

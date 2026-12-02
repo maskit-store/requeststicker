@@ -86,6 +86,7 @@ async function syncFromDrive(rootId = getSetting('drive_root_id', DEFAULT_ROOT))
       setSetting('last_sync', new Date().toISOString());
       setSetting('last_sync_stats', JSON.stringify(stats));
       require('./sku').applySeedSkuMap();
+      setTimeout(() => require('./thumbs').prewarmAll().catch(() => {}), 2000).unref();
       return stats;
     } finally { running = null; }
   })();

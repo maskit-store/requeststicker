@@ -44,4 +44,17 @@ function imageKind(buf) {
   return null;
 }
 
-module.exports = { getThumbnail, imageKind };
+// Fetch missing small thumbnails for every catalog design, a few at a time (runs once in the background).
+let prewarming = null;
+function prewarmAll(size = 300, concurrency = 3) {
+  if (prewarming) return prewarming;
+  const { db } = require('./db');
+  const ids = db.prepare("SELECT DISTINCT drive_file_id AS id FROM variants WHERE active = 1 AND drive_file_id IS NOT NULL AND drive_file_id <> ''").all()
+    .map(r => r.id).filter(id => ID_RE.test(id) && !fs.existsSync(path.join(CACHE_DIR, `${id}_${size}.img`)));
+  let i = 0;
+  const worker = async () => { while (i < ids.length) { const id = ids[i++]; await getThumbnail(id, size); await new Promise(r => setTimeout(r, 150)); } };
+  prewarming = Promise.all(Array.from({ length: concurrency }, worker)).finally(() => { prewarming = null; });
+  return prewarming;
+}
+
+module.exports = { getThumbnail, imageKind, prewarmAll };

@@ -116,7 +116,11 @@ async function requestPdf(stream, { request, items, approvals, baseUrl, supplier
     cell(cols[4], (cx, cy, w) => doc.font('Helvetica-Bold').fontSize(10).text(Number(it.qty).toLocaleString('id-ID'), cx, cy, { width: w }).font('Helvetica').fontSize(7).fillColor(C.muted).text('pcs', { width: w }));
     cell(cols[5], (cx, cy, w) => doc.font('Helvetica-Bold').fontSize(8.5).fillColor(C.ink).text(it.supplier, cx, cy, { width: w }));
     cell(cols[6], (cx, cy, w) => {
-      if (it.batch_number || it.exp_code) {
+      if ((it.batches || []).length > 1) {
+        doc.font('Helvetica-Bold').fontSize(7.5).fillColor(C.ink).text(`${it.batches.length} batch:`, cx, cy, { width: w });
+        for (const b of it.batches.slice(0, 5)) doc.font('Courier').fontSize(6.8).text(`${b.batch} ${b.exp} (${Number(b.qty || 0).toLocaleString('id-ID')})`, { width: w });
+        if (it.batches.length > 5) doc.font('Helvetica').fontSize(6.8).fillColor(C.muted).text(`+${it.batches.length - 5} batch lagi`, { width: w });
+      } else if (it.batch_number || it.exp_code) {
         doc.font('Courier-Bold').fontSize(8.5).fillColor(C.ink).text(`BN : ${it.batch_number || '-'}`, cx, cy, { width: w })
           .text(`EXP: ${it.exp_code || '-'}`, { width: w });
       } else doc.font(it.batch_mode === 'none' ? 'Helvetica-Bold' : 'Helvetica').fontSize(7.5).fillColor(it.batch_mode === 'none' ? C.ink : C.muted).text(it.batch_mode === 'none' ? 'Tanpa batch & expired' : 'Belum diisi', cx, cy, { width: w });

@@ -207,6 +207,8 @@ ensureColumn('products', 'shelf_category', "TEXT DEFAULT ''");
 ensureColumn('products', 'no_batch', 'INTEGER DEFAULT 0');
 // '' = not decided yet, 'batch' = batch & expiry printed, 'none' = printed without batch & expiry
 ensureColumn('request_items', 'batch_mode', "TEXT DEFAULT ''");
+// split production: one request item → several batch numbers, each with its own qty & print file
+ensureColumn('request_items', 'batch_parts', 'INTEGER DEFAULT 0');
 // Design-team edits on a request item (do not touch the catalog / Drive file)
 ensureColumn('request_items', 'vendor_note', "TEXT DEFAULT ''");
 ensureColumn('request_items', 'final_link', "TEXT DEFAULT ''");
@@ -242,6 +244,15 @@ CREATE TABLE IF NOT EXISTS sheet_outbox (
   sent_at TEXT DEFAULT ''
 );`);
 db.exec('CREATE INDEX IF NOT EXISTS idx_items_variant ON request_items(variant_id)');
+ensureColumn('batch_records', 'qty', 'INTEGER');   // pcs printed with this batch number (split production)
+ensureColumn('batch_records', 'part', 'INTEGER');  // 1..N within a request item
+// lookups used on every page load / generator refresh
+db.exec(`CREATE INDEX IF NOT EXISTS idx_items_request ON request_items(request_id);
+CREATE INDEX IF NOT EXISTS idx_batch_item ON batch_records(request_item_id);
+CREATE INDEX IF NOT EXISTS idx_batch_sku ON batch_records(sku_code, prod_month);
+CREATE INDEX IF NOT EXISTS idx_approvals_request ON approvals(request_id);
+CREATE INDEX IF NOT EXISTS idx_variants_product ON variants(product_id, active);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);`);
 
 // ---- helpers ----
 function hashPassword(pw) {

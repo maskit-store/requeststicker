@@ -236,3 +236,53 @@ test('items without a catalog PDF can be marked "without batch"; approval waits 
   assert.strictEqual(it.design_ready, true);
   assert.strictEqual((await d(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIGN })).status, 200);
 });
+
+test('design team splits one request item into several batches (own number, qty and print file each)', async () => {
+  const { PDFDocument, StandardFonts } = require('pdf-lib');
+  // a cached source PDF so the test does not need Google Drive
+  const u = await login('user');
+  const prod = (await u('/api/products?q=M141')).data[0];
+  const v = (await u('/api/products/' + prod.id)).data.variants[0];
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([200, 120]);
+  const f = await doc.embedFont(StandardFonts.CourierBold);
+  page.drawText('BN.102603B24', { x: 10, y: 30, size: 8, font: f });
+  page.drawText('EXP.10-2029', { x: 10, y: 20, size: 8, font: f });
+  fs.mkdirSync(path.join(process.env.DATA_DIR, 'sources'), { recursive: true });
+  fs.writeFileSync(path.join(process.env.DATA_DIR, 'sources', v.drive_file_id + '.pdf'), Buffer.from(await doc.save()));
+
+  const r = (await u('/api/requests', { request_date: '2026-12-02', items: [{ variant_id: v.id, qty: 10000, supplier: 'PWD' }] })).data;
+  const itemId = r.items[0].id;
+  const d = await login('desainer');
+  const base = { request_item_id: itemId, shelf_months: 36, sku_code: 'B24' };
+  // totals must match the requested qty, and every batch needs its own sequence
+  const bad1 = await d(`/api/variants/${v.id}/generate`, { ...base, parts: [{ qty: 6000, prod_date: '2026-12-02', seq: 501 }, { qty: 3000, prod_date: '2026-12-02', seq: 502 }] });
+  assert.strictEqual(bad1.status, 400);
+  assert.match(bad1.data.error, /belum sama/);
+  const bad2 = await d(`/api/variants/${v.id}/generate`, { ...base, parts: [{ qty: 5000, prod_date: '2026-12-02', seq: 501 }, { qty: 5000, prod_date: '2026-12-02', seq: 501 }] });
+  assert.strictEqual(bad2.status, 400);
+  // 10.000 pcs → 3 batches
+  const ok = await d(`/api/variants/${v.id}/generate`, { ...base, parts: [
+    { qty: 4000, prod_date: '2026-12-02', seq: 501 }, { qty: 4000, prod_date: '2026-12-02', seq: 502 }, { qty: 2000, prod_date: '2027-01-05', seq: 1 },
+  ] });
+  assert.strictEqual(ok.status, 200, JSON.stringify(ok.data));
+  assert.deepStrictEqual(ok.data.parts.map(x => [x.batch, x.exp, x.qty]),
+    [['5011226B24', '01-2030', 4000], ['5021226B24', '01-2030', 4000], ['0010127B24', '02-2030', 2000]]);
+  const it = (await d('/api/requests/' + r.id)).data.items[0];
+  assert.strictEqual(it.batches.length, 3);
+  assert.strictEqual(it.batch_parts, 3);
+  assert.strictEqual(it.design_ready, true);
+  assert.ok(it.batches.every(b => b.uuid));
+  // every print file carries its own batch number
+  const { detect } = require('../src/batchReplace');
+  for (const b of it.batches) {
+    const pdf = fs.readFileSync(path.join(process.env.DATA_DIR, 'generated', b.uuid + '.pdf'));
+    assert.ok((await detect(pdf)).some(x => x.value === b.batch));
+  }
+  // next suggestion for this product continues after 502 in 2026
+  assert.strictEqual((await sku.nextSeq('2026-12-20', 'B24')).seq, 503);
+  // R&D export lists one row per batch
+  const a = await login('admin', 'admin123');
+  const rows = (await a('/api/batch-data')).data.filter(x => x.number === r.number);
+  assert.deepStrictEqual(rows.map(x => [x.batch_number, x.qty, x.part_label]), [['5011226B24', 4000, '1/3'], ['5021226B24', 4000, '2/3'], ['0010127B24', 2000, '3/3']]);
+});

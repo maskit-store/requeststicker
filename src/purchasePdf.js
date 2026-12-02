@@ -134,7 +134,9 @@ async function purchasePdf(stream, { pr, request, company, baseUrl, creatorSigna
       { f: 'Helvetica-Bold', s: 8.8, t: `${it.product_code ? it.product_code + ' - ' : ''}${it.product_name}` },
       { f: 'Helvetica', s: 8, t: `Brand: ${it.brand}${it.volume ? ' · ' + it.volume : ''}` },
       { f: 'Helvetica', s: 8, t: `Desain: ${it.variant_name}` },
-      ...(it.batch_mode === 'none' ? [{ f: 'Helvetica-Bold', s: 8, t: 'Tanpa nomor batch & expired' }] : it.batch_number || it.exp_code ? [{ f: 'Courier-Bold', s: 8, t: `BN ${it.batch_number || '-'}  EXP ${it.exp_code || '-'}` }] : []),
+      ...(it.batch_mode === 'none' ? [{ f: 'Helvetica-Bold', s: 8, t: 'Tanpa nomor batch & expired' }]
+        : (it.batches || []).length > 1 ? [{ f: 'Helvetica-Bold', s: 8, t: `Dibagi ${it.batches.length} batch — rincian di bagian File Cetak` }]
+        : it.batch_number || it.exp_code ? [{ f: 'Courier-Bold', s: 8, t: `BN ${it.batch_number || '-'}  EXP ${it.exp_code || '-'}` }] : []),
       ...(it.spec ? [{ f: 'Helvetica-Oblique', s: 8, t: `Spesifikasi: ${it.spec}` }] : []),
     ];
     const dw = cols[1].w - 10;
@@ -190,6 +192,23 @@ async function purchasePdf(stream, { pr, request, company, baseUrl, creatorSigna
       if (doc.y + 26 > bottomLimit()) doc.addPage();
       doc.font('Helvetica').fontSize(8.5).fillColor(C.ink).text(`${i + 1}. ${it.product_code ? it.product_code + ' - ' : ''}${it.product_name} (${it.dimension || '-'})`, L, doc.y, { width: W });
       // Vendor hanya menerima FILE JADI (sudah berisi nomor batch & expired) — tidak ada file mentah/master.
+      if ((it.batches || []).length > 1) {
+        // split production: one print file per batch number
+        doc.font('Helvetica-Bold').fontSize(8.3).fillColor(C.ink).text(`Dibagi ${it.batches.length} batch (total ${Number(it.qty).toLocaleString('id-ID')} pcs):`, L + 14, doc.y, { width: W - 14 });
+        it.batches.forEach((b, bi) => {
+          if (doc.y + 22 > bottomLimit()) doc.addPage();
+          doc.font('Courier-Bold').fontSize(8).fillColor(C.ink).text(`${bi + 1}. BN ${b.batch}  EXP ${b.exp}  —  ${Number(b.qty || 0).toLocaleString('id-ID')} pcs`, L + 22, doc.y, { width: W - 22 });
+          if (b.uuid) {
+            const bu = `${baseUrl}/files/${b.uuid}`;
+            doc.font('Courier').fontSize(7.6).fillColor(C.link).text(bu, L + 34, doc.y, { width: W - 34, link: bu, underline: true });
+          }
+        });
+        if (it.vendor_note) {
+          doc.font('Helvetica-Bold').fontSize(8.3).fillColor(C.ink).text('Catatan desain: ', L + 14, doc.y, { width: W - 14, continued: true }).font('Helvetica').text(it.vendor_note);
+        }
+        doc.moveDown(0.25);
+        return;
+      }
       if (it.batch_mode === 'none') {
         doc.font('Helvetica-Bold').fontSize(8).fillColor(C.ink).text('Tanpa nomor batch & expired — jangan cetak BN / EXP pada kemasan ini.', L + 14, doc.y, { width: W - 14 });
       } else if (it.batch_number || it.exp_code) {

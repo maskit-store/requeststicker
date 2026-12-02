@@ -491,3 +491,9 @@ table.mini th, table.mini td { padding: 5px 8px; }
 .usebatch input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--tosca); flex: none; }
 .tag.nobatch { background: #eef1f1; color: #3d5251; }
 .tag.warn { background: var(--yellow-soft); color: var(--yellow-ink); }
+
+/* generator: split production */
+.splitbox { border: 1px dashed var(--tosca); border-radius: 12px; padding: 12px; display: grid; gap: 10px; background: #fbfefe; }
+.parts-t .input { padding: 6px 8px; min-width: 0; }
+.parts-t td { vertical-align: middle; }
+.parts-t input[type=number] { width: 96px; }
