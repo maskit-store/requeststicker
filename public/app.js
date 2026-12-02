@@ -860,9 +860,11 @@ function renderRequestModal(m, r, reload) {
         ${it.design_edited_by ? `<div class="small muted">Diedit tim desain: ${esc(it.design_edited_by)} · ${fmtDate(it.design_edited_at, true)}</div>` : ''}</td>
       <td data-label="Ukuran">${it.dimension ? `<span class="dim">${esc(it.dimension)}</span>` : '-'}${it.orig_dimension && it.orig_dimension !== it.dimension ? `<div class="small muted">semula: <s>${esc(it.orig_dimension)}</s></div>` : ''}</td>
       <td data-label="Jumlah"><b>${fmtNum(it.qty)}</b> pcs</td><td data-label="Supplier"><div>${supHtml(it.supplier)}</div>${canPR && editable ? `<button class="btn sm ${it.supplier === UNDECIDED ? 'accent' : 'ghost'}" data-sup="${it.id}" style="margin-top:4px">${it.supplier === UNDECIDED ? 'Pilih supplier' : 'Ubah'}</button>` : ''}</td>
-      <td data-label="Batch / Exp" class="mono small" style="white-space:nowrap">${it.batch_number || it.exp_code ? `BN ${esc(it.batch_number || '-')}<br>EXP ${esc(it.exp_code || '-')}` : '<span class="muted" style="font-family:inherit">Belum diisi</span>'}</td>
-      ${actCol ? `<td><div class="stack" style="gap:6px">${canGen ? (it.variant_id ? `<button class="btn sm primary" data-gen="${it.id}">${it.generated_uuid ? 'Ubah' : 'Isi'} Batch/Exp</button>`
-        : isAdmin ? `<button class="btn sm" data-bn="${it.id}">Catat Batch/Exp</button>` : '') : ''}
+      <td data-label="Batch / Exp" class="mono small" style="white-space:nowrap">${it.batch_mode === 'none' ? '<span class="tag nobatch" style="font-family:inherit">Tanpa batch & expired</span>'
+        : it.batch_number || it.exp_code ? `BN ${esc(it.batch_number || '-')}<br>EXP ${esc(it.exp_code || '-')}`
+        : `<span class="${it.design_ready ? 'muted' : 'tag warn'}" style="font-family:inherit">Belum diproses desain</span>`}</td>
+      ${actCol ? `<td><div class="stack" style="gap:6px">${canGen ? (it.variant_id && it.file_type === 'pdf' ? `<button class="btn sm ${it.design_ready ? '' : 'primary'}" data-gen="${it.id}">${it.generated_uuid ? 'Ubah' : 'Proses'} Batch & File Cetak</button>`
+        : `<button class="btn sm ${it.design_ready ? '' : 'primary'}" data-bn="${it.id}">Catat Batch/Exp</button>${it.batch_mode === 'none' ? '' : `<button class="btn sm" data-nb="${it.id}">Tanpa batch & expired</button>`}`) : ''}
         ${canDesign ? `<button class="btn sm" data-ded="${it.id}">Edit detail & catatan</button>` : ''}</div></td>` : ''}
     </tr>`).join('')}</tbody></table></div></div>
     <div><h3 style="margin-bottom:8px">Persetujuan & tanda tangan</h3>
@@ -888,7 +890,9 @@ function renderRequestModal(m, r, reload) {
         : '<div class="small muted">Belum ada Purchase Request.</div>'}
     </div>` : ''}
     ${r.items.some(i => i.is_manual) ? '<div class="callout warn">Ada item <b>input manual</b> (produk/brand belum ada di database). Siapkan file cetaknya dan tambahkan produknya ke katalog bila perlu.</div>' : ''}
-    ${r.status === 'pending' && canGen && r.items.some(i => !i.generated_uuid && i.variant_id) ? '<div class="callout warn">Isi nomor batch & kode expired untuk setiap sticker agar file siap cetak otomatis dibuat dan ikut tercantum di ringkasan PDF.</div>' : ''}`;
+    ${['pending', 'rejected'].includes(r.status) && r.items.some(i => !i.design_ready) ? `<div class="callout warn"><b>${r.items.filter(i => !i.design_ready).length} sticker belum diproses tim desain.</b>
+      ${canGen ? 'Untuk setiap sticker, klik <b>Proses Batch & File Cetak</b>: buat nomor batch & expired, atau hilangkan centang bila kemasan dicetak <b>tanpa</b> batch & expired (tulisan BN/EXP akan dihapus dari file). ACC baru bisa dilakukan setelah semua sticker diproses.'
+        : 'ACC Desainer & Purchasing baru bisa dilakukan setelah tim desain membuat nomor batch & expired, atau menandai sticker yang dicetak tanpa batch & expired.'}</div>` : ''}`;
   const foot = [];
   foot.push(`<a class="btn" href="/api/requests/${r.id}/pdf" target="_blank" rel="noopener">${ICON.pdf} Ringkasan PDF</a>`);
   if (suppliers.length > 1) foot.push(`<select class="input" id="pdf-sup" style="width:auto"><option value="">PDF per supplier…</option>${suppliers.map(s => `<option>${esc(s)}</option>`).join('')}</select>`);
@@ -909,10 +913,19 @@ function renderRequestModal(m, r, reload) {
     if (!it.variant_id) return toast('Sticker asli sudah tidak ada di katalog.', true);
     openGenerator({ variantId: it.variant_id, title: `${it.product_code ? it.product_code + '. ' : ''}${it.product_name} — ${it.variant_name}`, itemId: it.id, onDone: reload });
   });
-  $('#sign', m.el)?.addEventListener('click', () => openSign(r, reload));
+  $('#sign', m.el)?.addEventListener('click', () => {
+    const pendingItems = r.items.filter(i => !i.design_ready);
+    if (pendingItems.length) return toast(`Belum bisa ACC: ${pendingItems.length} sticker belum diproses (batch & expired / tanpa batch).`, true);
+    openSign(r, reload);
+  });
+  $$('[data-nb]', m.el).forEach(b => b.onclick = () => {
+    const it = r.items.find(x => x.id === +b.dataset.nb);
+    if (!confirm(`Tandai "${it.product_name}" dicetak TANPA nomor batch & expired?`)) return;
+    busy(b, async () => { await api(`/api/request-items/${it.id}/batch-mode`, { method: 'PUT', body: { mode: 'none' } }); toast('Ditandai tanpa batch & expired'); await reload(); });
+  });
   $$('[data-bn]', m.el).forEach(b => b.onclick = () => {
     const it = r.items.find(x => x.id === +b.dataset.bn);
-    const mm = modal('Catat Batch & Expired', `<div class="callout small">Item input manual belum punya file di database, jadi nomor hanya dicatat (tidak di-generate ke file).</div>
+    const mm = modal('Catat Batch & Expired', `<div class="callout small">Item ini tidak punya file PDF di database, jadi nomor hanya dicatat (tidak di-generate ke file). Format: <span class="mono">NNN BB TT SKU</span>, mis. <span class="mono">0011226A28</span>.</div>
       <div class="grid2"><label class="f">Nomor batch<input class="input mono" id="mb" value="${esc(it.batch_number || '')}"></label>
       <label class="f">Kode expired<input class="input mono" id="me" value="${esc(it.exp_code || '')}"></label></div>`,
     { foot: '<button class="btn" data-close>Batal</button><button class="btn primary" id="ok">Simpan</button>' });
@@ -1031,17 +1044,21 @@ function addMonthsLabel(prodDate, months) {
 function openGenerator({ variantId, title, itemId, onDone }) {
   const isAdmin = state.user.role === 'admin';
   const todayStr = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-  const m = modal('Nomor Batch & Kode Expired', `
+  const m = modal('Nomor Batch & File Cetak', `
     <div><div class="muted small">Sticker</div><b>${esc(title)}</b></div>
     <div class="callout" id="g-detect"><span class="spin"></span> Membaca nomor batch & expired yang ada di file sticker…</div>
-    <div class="callout small">Sesuai POB <b>Sistem Penomoran Batch</b>: cukup isi <b>tanggal produksi</b> dan <b>masa simpan (bulan)</b>.
-      Nomor batch = <span class="mono">bulan·tahun·urutan produksi·kode SKU</span> (urutan produksi berlanjut per produk sepanjang tahun, kembali ke 01 di tahun baru); expired = tanggal produksi + masa simpan + 1 bulan cadangan.</div>
+    <label class="usebatch"><input type="checkbox" id="g-use" checked>
+      <span><b>Sticker / kemasan ini mencantumkan nomor batch & expired</b><br><span class="small muted">Hilangkan centang bila kemasan ini dicetak <b>tanpa</b> nomor batch & expired.</span></span></label>
+    <div class="callout warn hidden" id="g-nbinfo"><b>Tanpa nomor batch & expired.</b> Semua tulisan nomor batch & expired di file sticker — termasuk label seperti “BN.” dan “EXP.” — akan <b>dihapus</b> dari file siap cetak. File asli di Google Drive tidak berubah. Pilihan ini diingat untuk produk ini.</div>
+    <div id="g-batchwrap">
+    <div class="callout small">Format nomor batch: <span class="mono">NNN·BB·TT·SKU</span> — <b>3 digit urutan produksi</b>, 2 digit bulan, 2 digit tahun produksi, lalu kode SKU (mis. <span class="mono">0011126A28</span>).
+      Cukup isi <b>tanggal produksi</b> dan <b>masa simpan (bulan)</b>; expired = tanggal produksi + masa simpan + 1 bulan cadangan. Urutan produksi berlanjut sepanjang tahun dan kembali ke 001 di tahun baru.</div>
     <div class="grid2">
       <label class="f">Tanggal produksi<input class="input" type="date" id="g-date" value="${todayStr}"></label>
       <label class="f">Kategori produk <span class="hint">ketentuan masa simpan</span><select class="input" id="g-cat"><option value="">Memuat…</option></select></label>
       <label class="f">Masa simpan <span class="hint">bulan — bisa diubah</span><input class="input" type="number" min="1" max="120" id="g-shelf" placeholder="36"></label>
       <div class="callout small" id="g-catnote" style="grid-column:1/-1;display:none"></div>
-      <label class="f">Urutan produksi produk ini (tahun berjalan) <span class="hint" id="g-seqhint">otomatis</span><input class="input" type="number" min="1" max="99" id="g-seq"></label>
+      <label class="f">Urutan produksi (tahun berjalan) <span class="hint" id="g-seqhint">otomatis</span><input class="input" type="number" min="1" max="999" id="g-seq"></label>
       <label class="f">Kode SKU produk <span class="hint" id="g-skuhint">dari Google Sheet</span><input class="input mono" id="g-sku" maxlength="3" placeholder="mis. A01" autocomplete="off"></label>
       <div class="seqinfo" id="g-seqinfo" style="grid-column:1/-1"></div>
     </div>
@@ -1051,6 +1068,7 @@ function openGenerator({ variantId, title, itemId, onDone }) {
         <label class="f">Nomor batch<input class="input mono" id="g-mbatch" autocomplete="off"></label>
         <label class="f">Kode expired<input class="input mono" id="g-mexp" autocomplete="off"></label></div>
       <button class="btn sm" type="button" id="g-mgo">Generate dengan isian manual</button></details>` : ''}
+    </div>
     <div id="g-result"></div>`,
   { wide: true, foot: '<button class="btn" data-close>Tutup</button><button class="btn primary" id="g-go">Generate File Siap Cetak</button>' });
   api(`/api/variants/${variantId}/detect`, { method: 'POST', body: {} }).then(d => {
@@ -1060,7 +1078,14 @@ function openGenerator({ variantId, title, itemId, onDone }) {
     el.innerHTML = `<div class="muted small">Terdeteksi di file (akan diganti):</div>` + d.found.map(f => `<div class="ln"><span class="k">${f.kind === 'batch' ? 'BATCH' : 'EXPIRED'}</span>${esc(f.text)}<span class="k" style="margin-left:auto">${esc((f.font || '').replace(/^[A-Z]{6}\+/, ''))}</span></div>`).join('');
   }).catch(e => { const el = $('#g-detect', m.el); el.className = 'callout err'; el.textContent = e.message; });
 
-  let plan = null, seqTouched = false, timer = 0, reqNo = 0, catChosen = '', catFilled = false;
+  let plan = null, seqTouched = false, timer = 0, reqNo = 0, catChosen = '', catFilled = false, useInit = false;
+  const applyUse = () => {
+    const use = $('#g-use', m.el).checked;
+    $('#g-batchwrap', m.el).classList.toggle('hidden', !use);
+    $('#g-nbinfo', m.el).classList.toggle('hidden', use);
+    $('#g-go', m.el).textContent = use ? 'Generate File Siap Cetak' : 'Generate File Tanpa Batch & Expired';
+  };
+  $('#g-use', m.el).onchange = applyUse;
   const q = () => {
     const p = new URLSearchParams({ prod_date: $('#g-date', m.el).value, shelf_months: $('#g-shelf', m.el).value, sku_code: $('#g-sku', m.el).value.trim() });
     if (catChosen) p.set('shelf_category', catChosen);
@@ -1075,6 +1100,12 @@ function openGenerator({ variantId, title, itemId, onDone }) {
       const p = await api(`/api/variants/${variantId}/batch-plan?` + q());
       if (my !== reqNo) return;
       plan = p;
+      if (!useInit) {
+        useInit = true;
+        const off = p.item_mode === 'none' || (!p.item_mode && p.no_batch);
+        $('#g-use', m.el).checked = !off;
+        applyUse();
+      }
       if (!$('#g-shelf', m.el).value) $('#g-shelf', m.el).value = p.shelf_months;
       if (!catFilled && p.categories) {
         catFilled = true;
@@ -1097,15 +1128,15 @@ function openGenerator({ variantId, title, itemId, onDone }) {
       }
       if (!seqTouched) $('#g-seq', m.el).value = p.seq;
       $('#g-seqhint', m.el).textContent = p.seq_suggestion ? `saran: ${p.seq_suggestion.seq}` : '';
-      const pad2 = n => String(n).padStart(2, '0');
+      const pad2 = n => String(n).padStart(3, '0');
       const h = p.history || [], last = h[0], yl = p.year_last;
       $('#g-seqinfo', m.el).innerHTML = `
         <div class="seq-cards">
           <div class="seq-card"><div class="k">Produk ini terakhir diproduksi</div>
             ${last ? `<div class="v mono">BN. ${esc(last.batch)}</div><div class="s">Produksi ke-<b>${pad2(last.seq)}</b> · ${esc(last.month_label)}${last.qty ? ' · ' + esc(last.qty) : ''}</div>`
               : `<div class="v">Belum ada</div><div class="s">${p.sku_code ? 'Belum pernah diberi nomor batch untuk SKU ' + esc(p.sku_code) : 'Isi Kode SKU dulu'}</div>`}</div>
-          <div class="seq-card"><div class="k">Urutan terakhir produk ini di tahun ${esc(p.year || '')}</div>
-            <div class="v mono">${yl ? pad2(yl.seq) : '—'}</div><div class="s">${yl ? 'BN. ' + esc(yl.batch) + ' · ' + esc(yl.month_label) + ' · ' + esc(yl.source) : 'Belum ada produksi di tahun ' + esc(p.year || '') + ' → mulai dari 01'}</div></div>
+          <div class="seq-card"><div class="k">Urutan terakhir ${p.seq_scope === 'global' ? 'semua produk' : 'produk ini'} di tahun ${esc(p.year || '')}</div>
+            <div class="v mono">${yl ? pad2(yl.seq) : '—'}</div><div class="s">${yl ? 'BN. ' + esc(yl.batch) + ' · ' + esc(yl.month_label) + ' · ' + esc(yl.source) : 'Belum ada produksi di tahun ' + esc(p.year || '') + ' → mulai dari 001'}</div></div>
           <div class="seq-card hl"><div class="k">Saran urutan berikutnya</div>
             <div class="v mono">${p.seq_suggestion ? pad2(p.seq_suggestion.seq) : '—'}</div><div class="s">${esc(p.seq_suggestion?.reason || '')}</div></div>
         </div>
@@ -1118,7 +1149,7 @@ function openGenerator({ variantId, title, itemId, onDone }) {
       el.innerHTML = p.error ? `<div class="callout err">${esc(p.error)}</div>` : `
         <div class="plan-box"><div><div class="muted small">Nomor batch</div><div class="big mono">BN. ${esc(p.batch)}</div></div>
           <div><div class="muted small">Expired</div><div class="big mono">EXP. ${esc(p.exp)}</div></div></div>
-        <div class="small muted">${esc(p.batch.slice(0, 2))} = bulan produksi · ${esc(p.batch.slice(2, 4))} = tahun · ${esc(p.batch.slice(4, 6))} = produksi ke-${+p.batch.slice(4, 6)} produk ini di tahun ${esc(p.prod_date.slice(0, 4))} · ${esc(p.batch.slice(6))} = kode SKU.
+        <div class="small muted">${esc(p.batch.slice(0, 3))} = produksi ke-${+p.batch.slice(0, 3)} ${p.seq_scope === 'global' ? 'semua produk' : 'produk ini'} di tahun ${esc(p.prod_date.slice(0, 4))} · ${esc(p.batch.slice(3, 5))} = bulan produksi · ${esc(p.batch.slice(5, 7))} = tahun · ${esc(p.batch.slice(7))} = kode SKU.
           Expired = ${esc(p.prod_date.slice(5, 7))}-${esc(p.prod_date.slice(0, 4))} + ${p.shelf_months} bulan + 1 bulan cadangan.</div>
         ${p.duplicate ? `<div class="callout warn">Nomor batch ini <b>sudah pernah dipakai</b> (tercatat di ${esc(p.duplicate)}). Ganti urutan produksi bila ini produksi yang berbeda.</div>` : ''}`;
     } catch (e) { if (my === reqNo) el.innerHTML = `<div class="callout err">${esc(e.message)}</div>`; }
@@ -1139,8 +1170,10 @@ function openGenerator({ variantId, title, itemId, onDone }) {
   function showResult(r) {
     const q = r.quality;
     $('#g-result', m.el).innerHTML = `
-      <div class="callout ok"><b>File siap cetak berhasil dibuat.</b> ${r.replaced.map(x => `<br><span class="mono">${esc(x.before)}</span> → <b class="mono">${esc(x.after)}</b>${x.stroke ? ' <span class="small">(stroke dipertahankan)</span>' : ''}`).join('')}
-        ${q ? `<br><span class="small">✅ Kualitas cetak terjaga: ${q.images ? `${q.images} gambar identik byte-per-byte dengan file asli (resolusi & warna tidak diubah)` : 'desain vektor tidak diubah (tidak ada gambar raster)'}, ukuran halaman sama dengan file asli.</span>` : ''}</div>
+      <div class="callout ok"><b>${r.batch || r.exp ? 'File siap cetak berhasil dibuat.' : 'File siap cetak TANPA nomor batch & expired berhasil dibuat.'}</b>
+        ${r.replaced.map(x => x.removed ? `<br><s class="mono">${esc(x.before)}</s> → <b>dihapus</b>` : `<br><span class="mono">${esc(x.before)}</span> → <b class="mono">${esc(x.after)}</b>${x.stroke ? ' <span class="small">(stroke dipertahankan)</span>' : ''}`).join('')}
+        ${q && q.original ? '<br><span class="small">Desain ini tidak memuat tulisan batch / expired — file asli dipakai apa adanya.</span>'
+          : q ? `<br><span class="small">✅ Kualitas cetak terjaga: ${q.images ? `${q.images} gambar identik byte-per-byte dengan file asli (resolusi & warna tidak diubah)` : 'desain vektor tidak diubah (tidak ada gambar raster)'}, ukuran halaman sama dengan file asli.</span>` : ''}</div>
       <div class="row"><a class="btn primary" href="/files/${esc(r.uuid)}?download=1">${ICON.pdf} Download PDF</a><a class="btn" href="/files/${esc(r.uuid)}" target="_blank" rel="noopener">Buka di tab baru</a>
         <button class="btn" type="button" id="g-copy">Salin link</button><span class="muted small">${(r.size / 1024 / 1024).toFixed(2)} MB</span></div>
       <div class="mono small" style="word-break:break-all">${esc(r.url)}</div>
@@ -1150,6 +1183,10 @@ function openGenerator({ variantId, title, itemId, onDone }) {
     onDone && onDone();
   }
   $('#g-go', m.el).onclick = e => busy(e.target, async () => {
+    if (!$('#g-use', m.el).checked) {
+      showResult(await api(`/api/variants/${variantId}/generate`, { method: 'POST', body: { mode: 'nobatch', request_item_id: itemId } }));
+      return;
+    }
     const body = { prod_date: $('#g-date', m.el).value, shelf_months: $('#g-shelf', m.el).value, seq: $('#g-seq', m.el).value, shelf_category: $('#g-cat', m.el).value,
       sku_code: $('#g-sku', m.el).value.trim(), request_item_id: itemId };
     if (plan?.duplicate) {
@@ -1445,7 +1482,9 @@ async function viewCompany(main) {
       <p class="small muted" style="margin:0">Buat Purchase Request dari detail request yang sudah disetujui → tombol <b>+ PR</b>.</p>
     </div>
   </div>
+  <div class="card card-pad stack" style="margin-top:16px" id="bs"></div>
   <div class="card card-pad stack" style="margin-top:16px" id="gs"></div>`;
+  loadBatchSettings();
   loadSheetCard();
   $('#cf').onsubmit = async e => {
     e.preventDefault();
@@ -1462,6 +1501,19 @@ async function viewCompany(main) {
   if (del) del.onclick = async () => { await api('/api/settings/company', { method: 'PUT', body: { company_logo: '' } }); viewCompany(main); };
 }
 
+async function loadBatchSettings() {
+  const el = $('#bs'); if (!el) return;
+  const d = await api('/api/settings/batch');
+  el.innerHTML = `<h2>Penomoran batch</h2>
+    <p class="small muted" style="margin:0">Format: <span class="mono">NNN·BB·TT·SKU</span> — 3 digit urutan produksi, 2 digit bulan, 2 digit tahun produksi, kode SKU (mis. <span class="mono">0011126A28</span>). Urutan berlanjut sepanjang tahun dan kembali ke 001 di tahun baru.</p>
+    <div class="stack" style="gap:6px">
+      <label class="row"><input type="radio" name="scope" value="product" ${d.seq_scope === 'product' ? 'checked' : ''}> <span><b>Per produk</b> — tiap produk (Kode SKU) punya urutan sendiri: produksi ke-1 produk A = 001, produksi ke-1 produk B juga 001.</span></label>
+      <label class="row"><input type="radio" name="scope" value="global" ${d.seq_scope === 'global' ? 'checked' : ''}> <span><b>Semua produk</b> — satu urutan untuk seluruh produksi dalam setahun: produksi berikutnya (produk apa pun) melanjutkan nomor terakhir.</span></label>
+    </div>`;
+  $$('input[name=scope]', el).forEach(r => r.onchange = async () => {
+    try { await api('/api/settings/batch', { method: 'PUT', body: { seq_scope: r.value } }); toast('Pengaturan urutan produksi disimpan'); } catch (e) { toast(e.message, true); }
+  });
+}
 const OUTBOX_LABEL = { appendSku: 'Kode SKU baru', appendProduct: 'Produk baru', appendBatch: 'Nomor batch' };
 async function loadSheetCard() {
   const el = $('#gs'); if (!el) return;
@@ -1530,7 +1582,7 @@ async function viewBatchData(main) {
       ${rows.map(r => `<tr>
         <td class="cell-main"><div class="small muted">${esc(r.brand || '')}</div><b>${esc(r.product_code ? r.product_code + '. ' : '')}${esc(r.product_name || '')}</b>
           <div class="small">${esc(r.variant_name || '')}${r.volume ? ' · ' + esc(r.volume) : ''}${r.dimension ? ` · <span class="dim">${esc(r.dimension)}</span>` : ''}</div></td>
-        <td data-label="Batch / Exp" class="mono small" style="white-space:nowrap">BN ${esc(r.batch_number || '-')}<br>EXP ${esc(r.exp_code || '-')}${r.prod_date ? `<div class="muted" style="font-family:inherit">Produksi ${fmtDate(r.prod_date)}</div>` : ''}</td>
+        <td data-label="Batch / Exp" class="mono small" style="white-space:nowrap">${r.batch_mode === 'none' ? '<span class="tag nobatch" style="font-family:inherit">Tanpa batch & expired</span>' : `BN ${esc(r.batch_number || '-')}<br>EXP ${esc(r.exp_code || '-')}`}${r.prod_date ? `<div class="muted" style="font-family:inherit">Produksi ${fmtDate(r.prod_date)}</div>` : ''}</td>
         <td data-label="Qty">${r.source === 'request' ? `<b>${fmtNum(r.qty)}</b> pcs` : '-'}</td>
         <td data-label="Vendor">${r.source === 'request' ? esc(r.supplier || '-') : '-'}</td>
         <td data-label="Request">${r.source === 'request' ? `<a href="#" data-open-req="${r.request_id}" class="mono">${esc(r.number)}</a><div class="small muted">${fmtDate(r.request_date)} · ${esc(r.requester_name || '')}</div>` : '<span class="small muted">Tanpa request (menu Generator)</span>'}</td>

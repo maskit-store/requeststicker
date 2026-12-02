@@ -1,5 +1,7 @@
-// Batch numbering per POB/KO/PD/001.01 "Sistem Penomoran Batch":
-//   digits 1-2 = production month, 3-4 = production year, 5-6 = production sequence, 7-9 = SKU code (e.g. 042602A01)
+// Batch numbering (revised format, Dec 2026):
+//   digits 1-3 = production sequence (001…999), 4-5 = production month, 6-7 = production year, 8-10 = SKU code
+//   e.g. 0011126A28 = 1st production, November 2026, SKU A28.
+// Older batches in the register used MM YY NN SKU (9 characters, e.g. 112602A28); both are still read.
 // Expiry printed on the sticker = production month + shelf life (months) + 1 month reserve, formatted MM-YYYY.
 // SKU codes live in the Google Sheet "Numerik Sticker" (tab "KODE SKU"); the app keeps a copy per product.
 const fs = require('fs');
@@ -26,13 +28,24 @@ const skuToInt = c => (c.charCodeAt(0) - 65) * 99 + parseInt(c.slice(1), 10) - 1
 const intToSku = n => String.fromCharCode(65 + Math.floor(n / 99)) + String(n % 99 + 1).padStart(2, '0');
 
 // ---------- batch & expiry ----------
+// Every "BN…" token in a text, new (NNN MM YY SKU) or old (MM YY NN SKU) format.
+function parseBatchTokens(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/BN\s*[.:]?\s*(?:(\d{3})(\d{2})(\d{2})|(\d{2})(\d{2})(\d{2}))([A-Z]\d{2})/g)) {
+    if (m[1]) out.push({ batch: `${m[1]}${m[2]}${m[3]}${m[7]}`, prod_month: `20${m[3]}-${m[2]}`, seq: parseInt(m[1], 10), sku: m[7], format: 'baru' });
+    else out.push({ batch: `${m[4]}${m[5]}${m[6]}${m[7]}`, prod_month: `20${m[5]}-${m[4]}`, seq: parseInt(m[6], 10), sku: m[7], format: 'lama' });
+  }
+  return out;
+}
+// Which products share one production sequence: 'product' (each SKU counts on its own) or 'global' (one counter for all products).
+const seqScope = () => (getSetting('batch_seq_scope', 'product') === 'global' ? 'global' : 'product');
 function buildBatch({ prodDate, seq, sku }) {
   const m = /^(\d{4})-(\d{2})/.exec(prodDate || '');
   if (!m) throw new Error('Tanggal produksi tidak valid.');
   if (!SKU_RE.test(sku || '')) throw new Error('Kode SKU harus 1 huruf + 2 angka, mis. A01.');
   const s = parseInt(seq, 10);
-  if (!(s >= 1 && s <= 99)) throw new Error('Urutan produksi harus 1–99.');
-  return `${m[2]}${m[1].slice(2)}${String(s).padStart(2, '0')}${sku}`;
+  if (!(s >= 1 && s <= 999)) throw new Error('Urutan produksi harus 1–999.');
+  return `${String(s).padStart(3, '0')}${m[2]}${m[1].slice(2)}${sku}`;
 }
 function buildExp(prodDate, shelfMonths, reserveMonths = 1) {
   const m = /^(\d{4})-(\d{2})/.exec(prodDate || '');
@@ -76,9 +89,9 @@ async function sheetBatches() {
     const rows = await sheetCsv('Nomor Batch');
     const out = [];
     for (const r of rows || []) for (const cell of r) {
-      for (const m of String(cell).matchAll(/BN\.?\s*(\d{2})(\d{2})(\d{2})([A-Z]\d{2})/g)) {
+      for (const p of parseBatchTokens(cell)) {
         const exp = /EXP\.?\s*([0-9]{2}-[0-9]{4})/.exec(String(cell));
-        out.push({ batch: `${m[1]}${m[2]}${m[3]}${m[4]}`, prod_month: `20${m[2]}-${m[1]}`, seq: parseInt(m[3], 10), sku: m[4],
+        out.push({ ...p,
           exp: exp ? exp[1] : '', brand: (r[0] || '').trim(), product: (r[1] || '').trim(), volume: (r[2] || '').trim(),
           qty: (r[4] || '').trim(), supplier: (r[5] || '').trim() });
       }
@@ -103,15 +116,16 @@ async function sheetBrandCodes(brand) {
 // ---------- suggestions ----------
 // Production sequence (digits 5-6 of the batch) runs per product (SKU code) through the whole production year:
 // the 1st production of a product in a year is 01, the next 02, … — it does NOT restart each month, only each new year.
-async function yearLastBatch(sku, year, exceptItemId = 0) {
-  if (!SKU_RE.test(sku || '') || !/^\d{4}$/.test(String(year))) return null;
+async function yearLastBatch(sku, year, exceptItemId = 0, scope = seqScope()) {
+  const all = scope === 'global';
+  if ((!all && !SKU_RE.test(sku || '')) || !/^\d{4}$/.test(String(year))) return null;
   const cands = [];
-  for (const r of db.prepare(`SELECT b.batch, b.seq, b.prod_month, r.number FROM batch_records b LEFT JOIN requests r ON r.id = b.request_id
-      WHERE b.sku_code = ? AND substr(b.prod_month, 1, 4) = ? AND (b.request_item_id IS NULL OR b.request_item_id <> ?)`).all(sku, String(year), exceptItemId || 0)) {
-    cands.push({ batch: r.batch, seq: r.seq, prod_month: r.prod_month, source: r.number ? `Aplikasi · ${r.number}` : 'Aplikasi' });
+  for (const r of db.prepare(`SELECT b.batch, b.seq, b.prod_month, b.sku_code, r.number FROM batch_records b LEFT JOIN requests r ON r.id = b.request_id
+      WHERE (? = 1 OR b.sku_code = ?) AND substr(b.prod_month, 1, 4) = ? AND (b.request_item_id IS NULL OR b.request_item_id <> ?)`).all(all ? 1 : 0, sku || '', String(year), exceptItemId || 0)) {
+    cands.push({ batch: r.batch, seq: r.seq, prod_month: r.prod_month, sku: r.sku_code, source: r.number ? `Aplikasi · ${r.number}` : 'Aplikasi' });
   }
   for (const b of await sheetBatches()) {
-    if (b.sku === sku && b.prod_month.startsWith(String(year) + '-')) cands.push({ batch: b.batch, seq: b.seq, prod_month: b.prod_month, source: 'Google Sheet' });
+    if ((all || b.sku === sku) && b.prod_month.startsWith(String(year) + '-')) cands.push({ batch: b.batch, seq: b.seq, prod_month: b.prod_month, sku: b.sku, product: b.product, source: 'Google Sheet' });
   }
   if (!cands.length) return null;
   const best = cands.sort((x, y) => y.seq - x.seq || y.prod_month.localeCompare(x.prod_month))[0];
@@ -119,13 +133,16 @@ async function yearLastBatch(sku, year, exceptItemId = 0) {
 }
 async function nextSeq(prodDate, sku, itemId = 0) {
   const year = String(prodDate || '').slice(0, 4);
+  const scope = seqScope();
+  const who = scope === 'global' ? 'semua produk' : 'produk ini';
+  const p3 = n => String(n).padStart(3, '0');
   if (itemId) { // regenerating the same request item: keep its own sequence
-    const own = db.prepare('SELECT seq FROM batch_records WHERE request_item_id = ? AND sku_code = ? AND substr(prod_month, 1, 4) = ? ORDER BY id DESC LIMIT 1').get(itemId, sku || '', year);
-    if (own) return { seq: own.seq, reason: 'sama dengan nomor batch item ini sebelumnya', last: await yearLastBatch(sku, year, itemId) };
+    const own = db.prepare('SELECT seq FROM batch_records WHERE request_item_id = ? AND substr(prod_month, 1, 4) = ? ORDER BY id DESC LIMIT 1').get(itemId, year);
+    if (own) return { seq: own.seq, scope, reason: 'sama dengan nomor batch item ini sebelumnya', last: await yearLastBatch(sku, year, itemId, scope) };
   }
-  const last = await yearLastBatch(sku, year, itemId);
-  if (!last) return { seq: 1, reason: SKU_RE.test(sku || '') ? `produksi pertama produk ini di tahun ${year}` : 'isi Kode SKU untuk melihat urutan', last: null };
-  return { seq: last.seq + 1, reason: `produksi ke-${String(last.seq + 1).padStart(2, '0')} produk ini di tahun ${year} (terakhir ke-${String(last.seq).padStart(2, '0')}, ${last.month_label})`, last };
+  const last = await yearLastBatch(sku, year, itemId, scope);
+  if (!last) return { seq: 1, scope, reason: scope === 'product' && !SKU_RE.test(sku || '') ? 'isi Kode SKU untuk melihat urutan' : `produksi pertama ${who} di tahun ${year}`, last: null };
+  return { seq: last.seq + 1, scope, reason: `produksi ke-${p3(last.seq + 1)} ${who} di tahun ${year} (terakhir ke-${p3(last.seq)}, ${last.month_label})`, last };
 }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 const monthLabel = ym => { const [y, m] = String(ym).split('-'); return `${MONTHS[+m - 1] || m} ${y}`; };
@@ -229,6 +246,6 @@ async function flushOutbox() {
 }
 
 module.exports = {
-  SHEET_ID, BRAND_TAB, SKU_RE, buildBatch, productBatchHistory, monthLastBatch, yearLastBatch, monthLabel, sheetBatches, buildExp, nextSeq, batchExists, nextSkuCode, nextProductCode,
+  SHEET_ID, BRAND_TAB, SKU_RE, buildBatch, parseBatchTokens, seqScope, productBatchHistory, monthLastBatch, yearLastBatch, monthLabel, sheetBatches, buildExp, nextSeq, batchExists, nextSkuCode, nextProductCode,
   applySeedSkuMap, sheetWebhook, callWebhook, queueSheet, flushOutbox, setSetting, skuToInt, intToSku, parseCsv,
 };

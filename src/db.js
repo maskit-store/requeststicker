@@ -203,6 +203,10 @@ ensureColumn('requests', 'delivered_note', "TEXT DEFAULT ''");
 ensureColumn('products', 'sku_code', "TEXT DEFAULT ''");
 ensureColumn('products', 'shelf_months', 'INTEGER DEFAULT 0');
 ensureColumn('products', 'shelf_category', "TEXT DEFAULT ''");
+// Packaging printed without batch / expiry (remembered per product as the generator's default)
+ensureColumn('products', 'no_batch', 'INTEGER DEFAULT 0');
+// '' = not decided yet, 'batch' = batch & expiry printed, 'none' = printed without batch & expiry
+ensureColumn('request_items', 'batch_mode', "TEXT DEFAULT ''");
 // Design-team edits on a request item (do not touch the catalog / Drive file)
 ensureColumn('request_items', 'vendor_note', "TEXT DEFAULT ''");
 ensureColumn('request_items', 'final_link', "TEXT DEFAULT ''");

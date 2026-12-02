@@ -481,7 +481,7 @@ app.post('/api/variants/:id/detect', auth('admin', 'desainer', 'manager_desain')
 // Batch plan per POB: production date + shelf life → batch (MMYY + seq + SKU) & expiry (+1 month reserve).
 app.get('/api/variants/:id/batch-plan', auth('admin', 'desainer'), wrap(async (req, res) => {
   const v = variantForGen(req.params.id);
-  const p = db.prepare('SELECT id, name, volume, sku_code, shelf_months, shelf_category FROM products WHERE id = ?').get(v.product_id);
+  const p = db.prepare('SELECT id, name, volume, sku_code, shelf_months, shelf_category, no_batch FROM products WHERE id = ?').get(v.product_id);
   // Shelf-life category: saved on the product, else suggested from brand / name / volume (designer confirms).
   const suggestion = shelfLife.suggestCategory({ brand: v.brand, name: `${v.product_name} ${v.name}`, volume: v.volume || p.volume });
   const qCat = shelfLife.BY_ID[req.query.shelf_category] ? req.query.shelf_category : '';
@@ -504,7 +504,8 @@ app.get('/api/variants/:id/batch-plan', auth('admin', 'desainer'), wrap(async (r
     categories: shelfLife.CATEGORIES, category, category_months: categoryMonths, category_source: qCat ? 'chosen' : p.shelf_category ? 'saved' : 'suggested',
     suggestion: { ...suggestion, label: shelfLife.BY_ID[suggestion.id].label, years: shelfLife.BY_ID[suggestion.id].years },
     batch, exp, error, duplicate: usedIn && !mine ? usedIn : null,
-    history: await sku.productBatchHistory(code, 6), year: prodDate.slice(0, 4), year_last: sugg.last });
+    history: await sku.productBatchHistory(code, 6), year: prodDate.slice(0, 4), year_last: sugg.last, seq_scope: sugg.scope,
+    no_batch: !!p.no_batch, item_mode: itemId ? (db.prepare('SELECT batch_mode FROM request_items WHERE id = ?').get(itemId)?.batch_mode || '') : '' });
 }));
 
 app.post('/api/variants/:id/generate', auth('admin', 'desainer'), wrap(async (req, res) => {
@@ -513,7 +514,10 @@ app.post('/api/variants/:id/generate', auth('admin', 'desainer'), wrap(async (re
   const itemId = Number(req.body.request_item_id) || 0;
   const item = itemId ? db.prepare('SELECT * FROM request_items WHERE id = ?').get(itemId) : null;
   let batch, exp, record = null;
-  if (req.body.mode === 'manual') {
+  const noBatch = req.body.mode === 'nobatch';
+  if (noBatch) {
+    batch = ''; exp = '';
+  } else if (req.body.mode === 'manual') {
     if (req.user.role !== 'admin') throw new HttpError(403, 'Isi manual hanya untuk admin.');
     batch = str(req.body.batch, 40); exp = str(req.body.exp, 40);
     if (!batch && !exp) throw bad('Isi nomor batch dan/atau kode expired.');
@@ -535,19 +539,26 @@ app.post('/api/variants/:id/generate', auth('admin', 'desainer'), wrap(async (re
   }
   const src = await fetchSourcePdf(v.drive_file_id, { fresh: true });
   let result;
-  try { result = await replaceBatchExp(src, { batch, exp }); }
-  catch (e) { if (e.code === 'NOT_FOUND' || e.code === 'QUALITY') throw bad(e.message); throw e; }
+  try { result = await replaceBatchExp(src, noBatch ? { remove: true } : { batch, exp }); }
+  catch (e) {
+    // no batch text in the design at all: the original file is already print-ready as is
+    if (noBatch && e.code === 'NOT_FOUND') result = { pdf: src, replaced: [], verify: [], quality: { images: null, pages: null, identical: true, original: true } };
+    else if (e.code === 'NOT_FOUND' || e.code === 'QUALITY') throw bad(e.message);
+    else throw e;
+  }
   const uuid = crypto.randomUUID();
   const base = (v.file_name || v.name).replace(/\.pdf$/i, '').replace(/^(Salinan|Copy of)\s+/i, '');
-  const fileName = `${base} - BN ${batch || '-'} EXP ${exp || '-'}.pdf`.replace(/[\\/:*?"<>|]/g, '_').slice(0, 200);
+  const fileName = (noBatch ? `${base} - TANPA BN EXP.pdf` : `${base} - BN ${batch || '-'} EXP ${exp || '-'}.pdf`).replace(/[\\/:*?"<>|]/g, '_').slice(0, 200);
   fs.writeFileSync(path.join(GEN_DIR, uuid + '.pdf'), result.pdf);
   const gid = tx(() => {
     const id = Number(db.prepare(`INSERT INTO generated_files(uuid, variant_id, source_file_id, file_name, batch_number, exp_code, replaced, size, created_by, created_by_name)
       VALUES(?,?,?,?,?,?,?,?,?,?)`).run(uuid, v.id, v.drive_file_id, fileName, batch, exp, JSON.stringify(result.replaced), result.pdf.length, req.user.id, req.user.name).lastInsertRowid);
     if (item) {
-      db.prepare('UPDATE request_items SET batch_number=?, exp_code=?, generated_id=? WHERE id=?').run(batch, exp, id, item.id);
+      db.prepare('UPDATE request_items SET batch_number=?, exp_code=?, generated_id=?, batch_mode=? WHERE id=?').run(batch, exp, id, noBatch ? 'none' : 'batch', item.id);
       db.prepare(`UPDATE requests SET updated_at=datetime('now') WHERE id=?`).run(item.request_id);
+      if (noBatch) db.prepare('DELETE FROM batch_records WHERE request_item_id = ?').run(item.id);
     }
+    db.prepare('UPDATE products SET no_batch = ? WHERE id = ?').run(noBatch ? 1 : 0, product.id);
     if (record) {
       if (item) db.prepare('DELETE FROM batch_records WHERE request_item_id = ?').run(item.id); // regenerate replaces the earlier number
       db.prepare(`INSERT INTO batch_records(batch, exp, sku_code, prod_month, seq, prod_date, shelf_months, product_id, variant_id, request_id, request_item_id, generated_id, created_by_name)
@@ -604,8 +615,10 @@ function nextRequestNumber(date) {
 function loadRequest(id) {
   const r = db.prepare('SELECT * FROM requests WHERE id = ?').get(id);
   if (!r) return null;
-  r.items = db.prepare(`SELECT i.*, g.uuid AS generated_uuid, g.file_name AS generated_name, g.created_at AS generated_at
-    FROM request_items i LEFT JOIN generated_files g ON g.id = i.generated_id WHERE i.request_id = ? ORDER BY i.id`).all(r.id);
+  r.items = db.prepare(`SELECT i.*, g.uuid AS generated_uuid, g.file_name AS generated_name, g.created_at AS generated_at, v.file_type
+    FROM request_items i LEFT JOIN generated_files g ON g.id = i.generated_id LEFT JOIN variants v ON v.id = i.variant_id
+    WHERE i.request_id = ? ORDER BY i.id`).all(r.id);
+  for (const it of r.items) it.design_ready = itemDesignReady(it);
   r.approvals = db.prepare('SELECT id, role, user_id, user_name, decision, note, signed_at, signature FROM approvals WHERE request_id = ?').all(r.id);
   r.purchase_requests = db.prepare(`SELECT id, number, supplier, vendor_name, pr_date, created_by_name, created_at FROM purchase_requests
     WHERE request_id = ? ORDER BY id DESC`).all(r.id);
@@ -726,6 +739,13 @@ app.post('/api/requests/:id/approve', auth(...APPROVER_ROLES), (req, res) => {
   const note = str(req.body.note, 500);
   let signature = String(req.body.signature || '') || req.user.signature || '';
   if (decision === 'approved') {
+    const notReady = r.items.filter(it => !itemDesignReady(it));
+    if (notReady.length) {
+      const names = notReady.slice(0, 5).map(it => `${it.product_code ? it.product_code + ' ' : ''}${it.product_name}`).join('; ');
+      throw bad(req.user.role === 'desainer'
+        ? `Belum bisa ACC: ${notReady.length} sticker belum diproses — buat nomor batch & expired, atau pilih "tanpa batch & expired": ${names}.`
+        : `Belum bisa ACC: tim desain belum memproses ${notReady.length} sticker (nomor batch & expired / tanpa batch): ${names}.`);
+    }
     if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(signature)) throw bad('Tanda tangan wajib dibuat sebelum menyetujui.');
     if (req.body.save_signature) db.prepare('UPDATE users SET signature = ? WHERE id = ?').run(signature, req.user.id);
   } else {
@@ -842,7 +862,7 @@ app.post('/api/requests/:id/cancel', auth(), (req, res) => {
 });
 
 // Admin / Purchasing can adjust qty/supplier/batch of an item while the request is not yet sent.
-app.put('/api/request-items/:id', auth('admin', 'purchasing'), (req, res) => {
+app.put('/api/request-items/:id', auth('admin', 'purchasing', 'desainer'), (req, res) => {
   const it = db.prepare('SELECT i.*, r.status FROM request_items i JOIN requests r ON r.id = i.request_id WHERE i.id = ?').get(req.params.id);
   if (!it) throw new HttpError(404, 'Item tidak ditemukan.');
   if (['sent', 'done', 'cancelled'].includes(it.status)) throw bad('Request sudah dikirim/selesai, item tidak bisa diubah.');
@@ -858,8 +878,37 @@ app.put('/api/request-items/:id', auth('admin', 'purchasing'), (req, res) => {
   if (req.user.role === 'purchasing' && (b.batch_number !== undefined || b.exp_code !== undefined || b.qty !== undefined)) {
     throw new HttpError(403, 'Purchasing hanya dapat mengubah supplier.');
   }
+  if (req.user.role === 'desainer' && (b.supplier !== undefined || b.qty !== undefined)) {
+    throw new HttpError(403, 'Desainer hanya dapat mencatat nomor batch & expired.');
+  }
+  if ((b.batch_number || b.exp_code) && !it.batch_mode) db.prepare("UPDATE request_items SET batch_mode='batch' WHERE id=?").run(it.id);
   db.prepare('UPDATE request_items SET qty=?, supplier=?, batch_number=?, exp_code=? WHERE id=?').run(
     qty, supplier, b.batch_number !== undefined ? str(b.batch_number, 40) : it.batch_number, b.exp_code !== undefined ? str(b.exp_code, 40) : it.exp_code, it.id);
+  res.json({ ok: true });
+});
+
+// An item is ready for approval when the design team decided about batch & expiry:
+// either a batch number was issued (generated file or recorded), or it is printed without one — for a
+// catalog PDF that means a generated file with the batch / expiry text removed.
+function itemDesignReady(it) {
+  if (it.batch_mode === 'none') return !!it.generated_id || !(it.variant_id && it.file_type === 'pdf');
+  return !!(it.batch_number || it.generated_id);
+}
+// Mark an item that has no catalog PDF (manual input / image file) as printed without batch & expiry.
+app.put('/api/request-items/:id/batch-mode', auth('admin', 'desainer'), (req, res) => {
+  const it = db.prepare(`SELECT i.*, r.status, v.file_type FROM request_items i JOIN requests r ON r.id = i.request_id
+    LEFT JOIN variants v ON v.id = i.variant_id WHERE i.id = ?`).get(req.params.id);
+  if (!it) throw new HttpError(404, 'Item tidak ditemukan.');
+  if (['sent', 'done', 'cancelled'].includes(it.status)) throw bad('Request sudah naik cetak / selesai.');
+  const mode = req.body.mode === 'none' ? 'none' : req.body.mode === 'batch' ? 'batch' : '';
+  if (mode === 'none' && it.variant_id && it.file_type === 'pdf') {
+    throw bad('Untuk sticker dari katalog, gunakan tombol "Batch & File Cetak" lalu pilih tanpa batch — tulisan batch & expired di file akan dihapus otomatis.');
+  }
+  if (mode === 'none') {
+    db.prepare("UPDATE request_items SET batch_mode='none', batch_number='', exp_code='' WHERE id=?").run(it.id);
+    db.prepare('DELETE FROM batch_records WHERE request_item_id = ?').run(it.id);
+  } else db.prepare('UPDATE request_items SET batch_mode=? WHERE id=?').run(mode, it.id);
+  db.prepare(`UPDATE requests SET updated_at=datetime('now') WHERE id=?`).run(it.request_id);
   res.json({ ok: true });
 });
 
@@ -893,7 +942,7 @@ function batchDataRows(q = {}) {
   if (q.brand) { where.push('i.brand = ?'); args.push(q.brand); }
   const items = db.prepare(`SELECT i.id, r.id AS request_id, r.number, r.request_date, r.requester_name, r.division, r.status,
       r.printed_at, r.delivered_at, i.brand, i.product_code, i.product_name, i.variant_name, i.volume, i.dimension,
-      i.package_type, i.qty, i.supplier, i.batch_number, i.exp_code, i.vendor_note, i.final_link,
+      i.package_type, i.qty, i.supplier, i.batch_number, i.exp_code, i.vendor_note, i.final_link, i.batch_mode,
       g.uuid, datetime(g.created_at, '+7 hours') AS generated_at, g.created_by_name AS generated_by,
       (SELECT prod_date FROM batch_records b WHERE b.request_item_id = i.id ORDER BY b.id DESC LIMIT 1) AS prod_date,
       (SELECT shelf_months FROM batch_records b WHERE b.request_item_id = i.id ORDER BY b.id DESC LIMIT 1) AS shelf_months,
@@ -941,7 +990,7 @@ app.get('/api/batch-data/export', auth(...BATCH_DATA_ROLES), wrap(async (req, re
     { header: 'Divisi', width: 14 }, { header: 'Brand', width: 14 }, { header: 'Kode Produk', width: 10 },
     { header: 'Nama Produk', width: 40, type: 'wrap' }, { header: 'Variasi / Nama File', width: 44, type: 'wrap' },
     { header: 'Volume', width: 10 }, { header: 'Ukuran Sticker', width: 14 }, { header: 'Jenis Kemasan', width: 14 },
-    { header: 'Nomor Batch', width: 13 }, { header: 'Expired', width: 10 }, { header: 'Tanggal Produksi', type: 'date', width: 13 },
+    { header: 'Pakai Batch & Expired?', width: 11 }, { header: 'Nomor Batch', width: 13 }, { header: 'Expired', width: 10 }, { header: 'Tanggal Produksi', type: 'date', width: 13 },
     { header: 'Masa Simpan (bulan)', type: 'int', width: 11 }, { header: 'Qty (pcs)', type: 'int', width: 11 }, { header: 'Vendor Cetak', width: 20 },
     { header: 'Status ACC Desainer', width: 13 }, { header: 'ACC Desainer oleh', width: 18 }, { header: 'Tanggal ACC Desainer', type: 'datetime', width: 17 },
     { header: 'Status ACC Purchasing', width: 13 }, { header: 'ACC Purchasing oleh', width: 18 }, { header: 'Tanggal ACC Purchasing', type: 'datetime', width: 17 },
@@ -955,7 +1004,7 @@ app.get('/api/batch-data/export', auth(...BATCH_DATA_ROLES), wrap(async (req, re
     return [
       viaReq ? x.number : '(tanpa request — menu Generator)', viaReq ? x.request_date : '', x.requester_name || '', x.division || '',
       x.brand || '', x.product_code || '', x.product_name || '', x.variant_name || '', x.volume || '', x.dimension || '', PKG[x.package_type] || '',
-      x.batch_number || '', x.exp_code || '', x.prod_date || '', x.shelf_months || '', viaReq ? x.qty : '', viaReq ? (x.supplier || '') : '',
+      x.batch_mode === 'none' ? 'Tidak' : 'Ya', x.batch_mode === 'none' ? '-' : (x.batch_number || ''), x.batch_mode === 'none' ? '-' : (x.exp_code || ''), x.prod_date || '', x.shelf_months || '', viaReq ? x.qty : '', viaReq ? (x.supplier || '') : '',
       viaReq ? ACC_LABEL(x.des_decision) : '-', x.des_by || '', x.des_at || '',
       viaReq ? ACC_LABEL(x.pur_decision) : '-', x.pur_by || '', x.pur_at || '',
       viaReq ? (STATUS_LABEL[x.status] || x.status) : '-', x.printed_at || '', x.delivered_at || '',
@@ -1013,6 +1062,13 @@ app.put('/api/settings/company', auth('admin'), (req, res) => {
   res.json(companySettings());
 });
 app.get('/api/vendors', auth('admin', 'purchasing'), (req, res) => res.json(db.prepare('SELECT * FROM vendors ORDER BY name').all()));
+
+// ---------- batch numbering settings ----------
+app.get('/api/settings/batch', auth('admin'), (req, res) => res.json({ seq_scope: sku.seqScope() }));
+app.put('/api/settings/batch', auth('admin'), (req, res) => {
+  setSetting('batch_seq_scope', req.body.seq_scope === 'global' ? 'global' : 'product');
+  res.json({ seq_scope: sku.seqScope() });
+});
 
 // ---------- Google Sheet connection (Apps Script web app) ----------
 app.get('/api/settings/sheet', auth('admin'), (req, res) => {
@@ -1091,7 +1147,7 @@ app.post('/api/requests/:id/purchase-requests', auth('admin', 'purchasing'), (re
       id: it.id, brand: it.brand, product_code: it.product_code, product_name: it.product_name, variant_name: it.variant_name,
       package_type: it.package_type, dimension: it.dimension, volume: it.volume, batch_number: it.batch_number, exp_code: it.exp_code,
       drive_link: it.drive_link, drive_file_id: it.drive_file_id, generated_uuid: it.generated_uuid, generated_name: it.generated_name,
-      vendor_note: it.vendor_note || '', final_link: it.final_link || '',
+      vendor_note: it.vendor_note || '', final_link: it.final_link || '', batch_mode: it.batch_mode || '',
       is_manual: it.is_manual,
       qty, unit: str(o.unit, 20) || 'pcs', spec: str(o.spec, 300) || it.notes || '',
     };

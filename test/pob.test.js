@@ -23,9 +23,16 @@ async function login(username, password = 'ganti123') {
   };
 }
 
+// Design team must process every item (batch number, or printed without batch) before ACC.
+async function prep(id) {
+  const a = await login('admin', 'admin123');
+  const r = (await a('/api/requests/' + id)).data;
+  for (const it of r.items) await a('/api/request-items/' + it.id, { batch_number: '0011226A01', exp_code: '01-2030' }, 'PUT');
+}
+
 test('batch number and expiry follow POB/KO/PD/001.01', () => {
-  assert.strictEqual(sku.buildBatch({ prodDate: '2026-04-15', seq: 2, sku: 'A01' }), '042602A01');
-  assert.strictEqual(sku.buildBatch({ prodDate: '2026-11-03', seq: 11, sku: 'B24' }), '112611B24');
+  assert.strictEqual(sku.buildBatch({ prodDate: '2026-04-15', seq: 2, sku: 'A01' }), '0020426A01');
+  assert.strictEqual(sku.buildBatch({ prodDate: '2026-11-03', seq: 11, sku: 'B24' }), '0111126B24');
   assert.strictEqual(sku.buildExp('2026-11-20', 36), '12-2029');   // +36 months +1 reserve
   assert.strictEqual(sku.buildExp('2026-01-01', 11), '01-2027');
   assert.strictEqual(sku.buildExp('2026-12-31', 24), '01-2029');
@@ -47,10 +54,10 @@ test('batch plan suggests sequence and builds batch/exp; desainer allowed, user 
   const p = (await d('/api/products?q=M141')).data[0];
   const v = (await d('/api/products/' + p.id)).data.variants[0];
   const plan = (await d(`/api/variants/${v.id}/batch-plan?prod_date=2026-11-20&shelf_months=36`)).data;
-  assert.strictEqual(plan.batch, '112601B24');
+  assert.strictEqual(plan.batch, '0011126B24');
   assert.strictEqual(plan.exp, '12-2029');
   assert.strictEqual(plan.sku_code, 'B24');
-  assert.strictEqual((await d(`/api/variants/${v.id}/batch-plan?prod_date=2026-11-20&shelf_months=36&seq=4`)).data.batch, '112604B24');
+  assert.strictEqual((await d(`/api/variants/${v.id}/batch-plan?prod_date=2026-11-20&shelf_months=36&seq=4`)).data.batch, '0041126B24');
   assert.strictEqual((await u(`/api/variants/${v.id}/batch-plan?prod_date=2026-11-20`)).status, 403);
   const manual = await d(`/api/variants/${v.id}/generate`, { mode: 'manual', batch: 'X', exp: 'Y' });
   assert.strictEqual(manual.status, 403);
@@ -159,6 +166,7 @@ test('design team edits item details, vendor note and final link without touchin
   // catalog untouched
   assert.strictEqual((await u('/api/products/' + prod.id)).data.variants[0].dimension, v.dimension);
   // PR carries the note and the replacement link
+  await prep(r.id);
   for (const who of ['desainer', 'purchasing']) await (await login(who))(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' });
   const a = await login('admin', 'admin123');
   const pr = (await a(`/api/requests/${r.id}/purchase-requests`, { supplier: 'PWD' })).data;
@@ -203,4 +211,28 @@ test('production sequence continues per product through the year and restarts in
   assert.strictEqual((await sku.nextSeq('2027-01-05', 'Z99')).seq, 1);
   assert.strictEqual((await sku.nextSeq('2026-12-01', 'Z98')).seq, 2);
   assert.strictEqual((await sku.nextSeq('2026-12-01', 'Z97')).seq, 1);
+});
+
+test('new batch format NNN MM YY SKU; old 9-character numbers are still read', () => {
+  assert.strictEqual(sku.buildBatch({ prodDate: '2026-11-03', seq: 125, sku: 'A28' }), '1251126A28');
+  assert.throws(() => sku.buildBatch({ prodDate: '2026-11-03', seq: 1000, sku: 'A28' }));
+  const t = sku.parseBatchTokens('BN.0011126A28 EXP.12-2029 · BN: 112602C91');
+  assert.deepStrictEqual(t.map(x => [x.batch, x.prod_month, x.seq, x.sku, x.format]),
+    [['0011126A28', '2026-11', 1, 'A28', 'baru'], ['112602C91', '2026-11', 2, 'C91', 'lama']]);
+});
+
+test('items without a catalog PDF can be marked "without batch"; approval waits until every item is processed', async () => {
+  const u = await login('user');
+  const r = (await u('/api/requests', { request_date: '2026-12-01', items: [
+    { manual: true, manual_confirmed: true, brand: 'Maskit', product_name: 'Sticker Uji Tanpa Batch', package_type: 'box', qty: 100, supplier: 'Lainnya', supplier_other: 'Vendor X' },
+  ] })).data;
+  const d = await login('desainer');
+  const SIGN = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  assert.strictEqual((await d(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIGN })).status, 400);
+  assert.strictEqual((await u(`/api/request-items/${r.items[0].id}/batch-mode`, { mode: 'none' }, 'PUT')).status, 403);
+  assert.strictEqual((await d(`/api/request-items/${r.items[0].id}/batch-mode`, { mode: 'none' }, 'PUT')).status, 200);
+  const it = (await d('/api/requests/' + r.id)).data.items[0];
+  assert.strictEqual(it.batch_mode, 'none');
+  assert.strictEqual(it.design_ready, true);
+  assert.strictEqual((await d(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIGN })).status, 200);
 });

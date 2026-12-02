@@ -485,3 +485,9 @@ ul.dup a { color: inherit; }
 table.mini { font-size: 12.5px; margin-top: 6px; }
 table.mini th, table.mini td { padding: 5px 8px; }
 @media (max-width: 640px) { .seq-cards { grid-template-columns: 1fr; } }
+
+/* generator: batch on/off */
+.usebatch { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; cursor: pointer; }
+.usebatch input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--tosca); flex: none; }
+.tag.nobatch { background: #eef1f1; color: #3d5251; }
+.tag.warn { background: var(--yellow-soft); color: var(--yellow-ink); }

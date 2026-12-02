@@ -75,10 +75,11 @@ Folder arsip vendor (`1. Vendor - …`) diabaikan. Snapshot awal ada di `seed/dr
 
 ## Catatan generator batch/exp
 
-- **Penomoran sesuai POB/KO/PD/001.01**: desainer cukup mengisi tanggal produksi + masa simpan (bulan). Nomor batch = `MMYY` + urutan produksi (2 digit; per produk, berlanjut sepanjang tahun dan kembali ke 01 di tahun baru; disarankan otomatis) + Kode SKU; expired = produksi + masa simpan + 1 bulan cadangan. Nomor batch yang sudah dipakai (di aplikasi atau tab Nomor Batch) diperingatkan.
+- **Penomoran sesuai POB/KO/PD/001.01**: desainer cukup mengisi tanggal produksi + masa simpan (bulan). Nomor batch = urutan produksi (3 digit; berlanjut sepanjang tahun, kembali ke 001 di tahun baru; per produk atau semua produk — diatur admin) + `MMYY` + Kode SKU, mis. `0011126A28`; expired = produksi + masa simpan + 1 bulan cadangan. Nomor batch yang sudah dipakai (di aplikasi atau tab Nomor Batch) diperingatkan.
 - Kode SKU dibaca dari Google Sheet *Numerik Sticker* (`seed/sku-map.json` sebagai salinan awal). Produk baru otomatis mendapat Kode Numerik & Kode SKU berikutnya dan ditulis ke sheet lewat Apps Script — lihat `PANDUAN-GOOGLE-SHEET.md`.
 - **Kualitas cetak dijaga**: setiap file hasil dibandingkan dengan file asli — seluruh gambar harus identik byte-per-byte (resolusi, kompresi, ruang warna) dan ukuran halaman (Media/Trim/Bleed box) sama; jika tidak, file ditolak.
 - Purchase Request ke vendor hanya memuat link **file jadi** (URL lengkap, tidak terpotong), tanpa file mentah/master Drive.
+- **Kemasan tanpa batch & expired**: hilangkan centang di generator → semua tulisan BN/EXP (termasuk labelnya) dihapus dari file siap cetak. ACC Desainer & Purchasing baru bisa dilakukan setelah setiap sticker diproses (batch atau tanpa batch).
 - Generator menampilkan **riwayat urutan produksi**: batch terakhir produk tersebut, urutan terakhir produk itu di tahun produksi, dan 6 nomor batch terakhir produk itu (aplikasi + tab Nomor Batch).
 - Role **R&D** (`rnd`): menu **Data Batch & ACC** untuk melihat & mengunduh Excel seluruh sticker yang sudah diberi nomor batch, beserta status/tanggal ACC Desainer & Purchasing, qty, tanggal request, dan vendor. Sheet kedua berisi arsip dari Google Sheet. Akun `rnd` dibuat otomatis sekali bila `DEFAULT_PASSWORD` diisi di `.env`.
 - Teks dideteksi otomatis dari pola `BN.` / `BN:` / `No. Batch` dan `EXP.` / `Exp.` / `ED`; awalan asli dipertahankan.

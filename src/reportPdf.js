@@ -119,7 +119,7 @@ async function requestPdf(stream, { request, items, approvals, baseUrl, supplier
       if (it.batch_number || it.exp_code) {
         doc.font('Courier-Bold').fontSize(8.5).fillColor(C.ink).text(`BN : ${it.batch_number || '-'}`, cx, cy, { width: w })
           .text(`EXP: ${it.exp_code || '-'}`, { width: w });
-      } else doc.font('Helvetica').fontSize(7.5).fillColor(C.muted).text('Belum diisi', cx, cy, { width: w });
+      } else doc.font(it.batch_mode === 'none' ? 'Helvetica-Bold' : 'Helvetica').fontSize(7.5).fillColor(it.batch_mode === 'none' ? C.ink : C.muted).text(it.batch_mode === 'none' ? 'Tanpa batch & expired' : 'Belum diisi', cx, cy, { width: w });
     });
     cell(cols[7], (cx, cy, w) => {
       doc.font('Helvetica').fontSize(7.5);

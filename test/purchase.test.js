@@ -23,6 +23,13 @@ async function login(username, password = 'ganti123') {
   };
 }
 
+// Design team must process every item (batch number, or printed without batch) before ACC.
+async function prep(id) {
+  const a = await login('admin', 'admin123');
+  const r = (await a('/api/requests/' + id)).data;
+  for (const it of r.items) await a('/api/request-items/' + it.id, { batch_number: '0011226A01', exp_code: '01-2030' }, 'PUT');
+}
+
 test('packaging type is recognised from the file / folder names', () => {
   const cases = [
     ['M141. Perfumed shampoo - baccarat - 8,5 x 7 cm.pdf', [], 'sticker'],
@@ -68,6 +75,8 @@ test('purchase request: only after approval, numbered, formal PDF', async () => 
   const early = await admin(`/api/requests/${r.id}/purchase-requests`, { supplier: 'Juke Sachet & Pouch' });
   assert.strictEqual(early.status, 400);
   assert.strictEqual((await u(`/api/requests/${r.id}/purchase-requests`, { supplier: 'Juke Sachet & Pouch' })).status, 403);
+
+  await prep(r.id);
 
   for (const who of ['desainer', 'purchasing']) await (await login(who))(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG });
 

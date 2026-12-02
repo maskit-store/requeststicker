@@ -253,8 +253,11 @@ const KEYWORD_RE = /(?:\bB\s?\.?\s?N\b|\bNo\.?\s*Batch\b|\bBatch\b|\bLOT\b|\bEXP
 
 // Finds batch/exp occurrences. Returns { kind, prefix, value, line, extra, newPrefix, text }:
 // `line` receives `newPrefix + <new value>`, `extra` text objects are blanked.
+// A batch code printed without its "BN" label, e.g. "010925C59" (old MMYYNN+SKU) or "0011126A28" (new NNNMMYY+SKU).
+const BARE_BATCH_RE = /^\d{6,7}[A-Z]\d{2}$/;
 function findMatches(lines) {
   const out = [];
+  const bare = [];
   const groups = groupLines(lines);
   for (let gi = 0; gi < groups.length; gi++) {
     const g = groups[gi];
@@ -278,7 +281,7 @@ function findMatches(lines) {
       }
       if (valueMember > 0) {
         const vals = g.members.slice(valueMember);
-        out.push({ ...c, line: vals[0], extra: vals.slice(1), newPrefix: '', text: g.text.trim() });
+        out.push({ ...c, line: vals[0], extra: vals.slice(1), labels: g.members.slice(start, valueMember), newPrefix: '', text: g.text.trim() });
         continue;
       }
       const rewrite = g.members.slice(start);
@@ -287,14 +290,30 @@ function findMatches(lines) {
       out.push({ ...c, line: rewrite[0], extra: rewrite.slice(1), newPrefix, text: g.text.trim() });
       continue;
     }
+    if (BARE_BATCH_RE.test(g.text.trim())) { bare.push(g); continue; }
     if (PREFIX_ONLY_RE.test(g.text)) {
       const ng = groups[gi + 1];
       if (!ng) continue;
       const joined = g.text.trim() + ng.text.trim();
       const c2 = classify(joined) || classify(g.text.trim() + ' ' + ng.text.trim());
       if (c2 && VALUE_PART_RE.test(ng.text.trim().replace(/\s+/g, ''))) {
-        out.push({ ...c2, line: ng.members[0], extra: ng.members.slice(1), newPrefix: '', text: joined });
+        out.push({ ...c2, line: ng.members[0], extra: ng.members.slice(1), labels: g.members, newPrefix: '', text: joined });
         gi++;
+      }
+    }
+  }
+  // Unlabelled batch code: only when it sits right next to an expiry line and no labelled batch was found.
+  if (bare.length && !out.some(m => m.kind === 'batch')) {
+    for (const e of out.filter(m => m.kind === 'exp')) {
+      const el = e.labels && e.labels[0] ? e.labels[0] : e.line;
+      const h = el.h || 8;
+      const near = bare.filter(g => g.members[0].start && el.start
+        && Math.hypot(g.members[0].start[0] - el.start[0], g.members[0].start[1] - el.start[1]) < 4 * h)
+        .sort((a, b) => Math.hypot(a.members[0].start[0] - el.start[0], a.members[0].start[1] - el.start[1])
+          - Math.hypot(b.members[0].start[0] - el.start[0], b.members[0].start[1] - el.start[1]))[0];
+      if (near) {
+        out.push({ kind: 'batch', prefix: '', value: near.text.trim(), line: near.members[0], extra: near.members.slice(1), newPrefix: '', text: near.text.trim() });
+        break;
       }
     }
   }
@@ -426,10 +445,13 @@ function stripPrivateData(doc) {
  * @param {{batch?: string, exp?: string}} values new values (without prefix)
  * @returns {{ pdf: Buffer, replaced: Array, verify: Array }}
  */
+// values: { batch, exp } to replace the printed values, or { remove: true } to delete every batch / expiry line
+// (label included, e.g. "BN.082604A30" and "EXP.08-2029") for packaging that is printed without them.
 async function replaceBatchExp(bytes, values) {
-  const batch = (values.batch || '').trim();
-  const exp = (values.exp || '').trim();
-  if (!batch && !exp) throw new Error('Isi nomor batch dan/atau kode expired.');
+  const remove = !!values.remove;
+  const batch = remove ? '' : (values.batch || '').trim();
+  const exp = remove ? '' : (values.exp || '').trim();
+  if (!remove && !batch && !exp) throw new Error('Isi nomor batch dan/atau kode expired.');
   const doc = await loadPdf(bytes);
   const embedded = {};
   const getFont = async bold => {
@@ -446,7 +468,7 @@ async function replaceBatchExp(bytes, values) {
     const state = tgt.isPage ? (states.get(tgt.page) || states.set(tgt.page, { font: null, size: 0 }).get(tgt.page)) : { font: null, size: 0 };
     const buf = tgt.bytes ? tgt.bytes() : streamBytes(tgt.stream);
     const scan = scanStream(buf, fontLookupFor(doc, tgt.resources), state);
-    const matches = findMatches(scan.lines).filter(m => (m.kind === 'batch' ? batch : exp));
+    const matches = findMatches(scan.lines).filter(m => remove || (m.kind === 'batch' ? batch : exp));
     scans.push({ tgt, buf, ...scan, matches, repl: new Map() });
   }
   // Pass 2: neutralise stroke-only paths that sit inside a replaced line's box. Illustrator expands a
@@ -457,7 +479,7 @@ async function replaceBatchExp(bytes, values) {
     for (const p of sc.paths) {
       if (p.op !== 'S' && p.op !== 's') continue;
       for (const peer of peers) {
-        const hit = peer.matches.find(m => [m.line, ...(m.extra || [])].some(l => l.bbox && inside(p.bbox, l.bbox, 1 + p.lw)));
+        const hit = peer.matches.find(m => [m.line, ...(m.extra || []), ...(remove ? m.labels || [] : [])].some(l => l.bbox && inside(p.bbox, l.bbox, 1 + p.lw)));
         if (hit) {
           sc.repl.set(p.idx, 'n');
           if (!hit.ghost) hit.ghost = { lw: p.lw, strokeOps: p.strokeOps };
@@ -471,6 +493,29 @@ async function replaceBatchExp(bytes, values) {
     const { tgt, ops, repl } = sc;
     for (const m of sc.matches) {
       const c = m, l = m.line;
+      if (remove) {
+        // drop the whole line but keep any line-advance the first show operator performed
+        const first = ops[l.showOps[0]];
+        repl.set(l.showOps[0], first.op === "'" ? 'T*' : first.op === '"' ? `${first.operands[0].v} Tw ${first.operands[1].v} Tc T*` : '');
+        for (const k of l.showOps.slice(1)) repl.set(k, '');
+        for (const e of [...(m.extra || []), ...(m.labels || [])]) for (const k of e.showOps) repl.set(k, '');
+        // Text drawn in a clipping render mode (Tr 4-7) masks the artwork painted after it (e.g. a texture
+        // image). With every glyph gone the clip would vanish and that artwork would cover the whole page,
+        // so each such text object keeps one glyph moved far off the page: the mask stays, nothing prints.
+        for (const member of [l, ...(m.extra || []), ...(m.labels || [])]) {
+          if (!(member.Tr >= 4)) continue;
+          for (const k of member.showOps) {
+            const o = ops[k];
+            if (o.op !== 'Tj' && o.op !== 'TJ') continue;
+            let bt = k; while (bt > 0 && ops[bt].op !== 'BT') bt--;
+            sc.clipKeep = sc.clipKeep || new Map();
+            if (!sc.clipKeep.has(bt)) sc.clipKeep.set(bt, k);
+            break;
+          }
+        }
+        replaced.push({ page: tgt.page + 1, kind: c.kind, before: m.text, after: '', removed: true, stroke: !!m.ghost });
+        continue;
+      }
       const newValue = c.kind === 'batch' ? batch : exp;
       const bold = /bold|black|heavy/i.test(l.baseFont || '') || !/courier/i.test(l.baseFont || '');
       const font = await getFont(bold);
@@ -492,6 +537,10 @@ async function replaceBatchExp(bytes, values) {
       for (const k of l.showOps.slice(1)) repl.set(k, '');
       for (const e of m.extra || []) for (const k of e.showOps) repl.set(k, '');
       replaced.push({ page: tgt.page + 1, kind: c.kind, before: m.text, after: (c.prefix + newValue).trim(), font: l.baseFont, stroke: !!m.ghost });
+    }
+    for (const k of (sc.clipKeep || new Map()).values()) {
+      const o = ops[k];
+      repl.set(k, `99999 99999 Td ${sc.buf.slice(o.s, o.e).toString('latin1')} -99999 -99999 Td`);
     }
     if (repl.size) {
       const out = rebuild(sc.buf, ops, repl);

@@ -23,6 +23,13 @@ async function login(username, password = 'ganti123') {
   };
 }
 
+// Design team must process every item (batch number, or printed without batch) before ACC.
+async function prep(id) {
+  const a = await login('admin', 'admin123');
+  const r = (await a('/api/requests/' + id)).data;
+  for (const it of r.items) await a('/api/request-items/' + it.id, { batch_number: '0011226A01', exp_code: '01-2030' }, 'PUT');
+}
+
 test('catalog is seeded from the Drive snapshot and searchable', async () => {
   const u = await login('user');
   const brands = (await u('/api/brands')).data;
@@ -54,6 +61,10 @@ test('request → Desainer + Purchasing sign → sent to vendor', async () => {
   assert.strictEqual((await u(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG })).status, 403, 'user cannot approve');
 
   const des = await login('desainer');
+  const blocked = await des(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG });
+  assert.strictEqual(blocked.status, 400, 'design team must process batch / no-batch first');
+  assert.match(blocked.data.error, /belum diproses/);
+  await prep(r.id);
   assert.strictEqual((await des(`/api/requests/${r.id}/approve`, { decision: 'approved' })).status, 400, 'signature required');
   assert.strictEqual((await des(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG })).data.status, 'pending');
   const mgr = await login('manager');
@@ -119,6 +130,7 @@ test('user can request a product / brand that is not in the catalog', async () =
   // admin can record batch/exp text for manual items
   const admin = await login('admin', 'admin123');
   assert.strictEqual((await admin('/api/request-items/' + it.id, { batch_number: '112611Z01', exp_code: '11-2029' }, 'PUT')).status, 200);
+  await prep(r.id);
   for (const who of ['desainer', 'purchasing']) await (await login(who))(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG });
   assert.strictEqual((await admin(`/api/requests/${r.id}`)).data.status, 'approved');
   const pr = (await admin(`/api/requests/${r.id}/purchase-requests`, { supplier: 'Jawara Pouch' })).data;
@@ -151,6 +163,7 @@ test('shared history: every user sees all team orders, progress, and double-orde
   assert.ok(pv.last_order && pv.last_order.qty > 0);
 
   // progress: ACC Desainer + Purchasing → Naik Cetak → Terkirim (purchasing)
+  await prep(r.id);
   for (const who of ['desainer', 'purchasing']) await (await login(who))(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG });
   assert.strictEqual((await gudang(`/api/requests/${r.id}/status`, { status: 'sent' })).status, 403, 'users cannot change progress');
   const pur = await login('purchasing');
@@ -172,6 +185,7 @@ test('supplier can be left for Purchasing to choose; blocks PR / naik cetak unti
   const v = (await u('/api/products/' + fp.id)).data.variants.find(x => x.package_type === 'flexible');
   const r = (await u('/api/requests', { items: [{ variant_id: v.id, qty: 700, supplier: 'Belum ditentukan' }] })).data;
   assert.strictEqual(r.items[0].supplier, 'Belum ditentukan');
+  await prep(r.id);
   for (const who of ['desainer', 'purchasing']) await (await login(who))(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG });
   const pur = await login('purchasing');
   assert.strictEqual((await pur(`/api/requests/${r.id}/purchase-requests`, { supplier: 'Belum ditentukan' })).status, 400);

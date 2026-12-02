@@ -55,3 +55,12 @@ test('fails clearly when there is nothing to replace', async () => {
   doc.addPage().drawText('No batch here');
   await assert.rejects(replaceBatchExp(Buffer.from(await doc.save()), { batch: '1' }), e => e.code === 'NOT_FOUND');
 });
+
+test('remove mode deletes batch & expiry lines (labels included) and keeps everything else', async () => {
+  const src = await samplePdf({ split: true });
+  const out = await replaceBatchExp(src, { remove: true });
+  assert.strictEqual(out.replaced.length, 2);
+  assert.ok(out.replaced.every(r => r.removed));
+  assert.strictEqual((await detect(out.pdf)).length, 0);
+  assert.strictEqual(out.quality.identical, true);
+});

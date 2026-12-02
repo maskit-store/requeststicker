@@ -36,12 +36,12 @@ Jika koneksi sempat terputus, penulisan ke sheet disimpan dulu di antrean. Klik 
 
 ## Aturan penomoran (POB/KO/PD/001.01)
 
-- **Nomor batch** = `MM` (bulan produksi) + `YY` (tahun produksi) + `NN` (produksi ke-berapa **produk itu** di tahun tersebut) + `SKU` (3 karakter).
-  Contoh: produksi ke-2 bulan April 2026 untuk produk A01 → `042602A01`.
+- **Nomor batch** (10 karakter) = `NNN` (digit 1–3, urutan produksi di tahun itu) + `MM` (digit 4–5, bulan produksi) + `YY` (digit 6–7, tahun produksi) + `SKU` (digit 8–10, kode produk).
+  Contoh: produksi ke-1 bulan November 2026 untuk produk A28 → `0011126A28`. Nomor lama 9 karakter (`MMYYNN+SKU`, mis. `112602A28`) tetap dibaca sebagai riwayat.
 - **Expired** = bulan produksi + masa simpan (bulan) + **1 bulan cadangan**, dengan format `MM-YYYY`.
   Contoh: produksi November 2026 dengan masa simpan 36 bulan → `12-2029`.
 - Desainer cukup mengisi **tanggal produksi** dan **masa simpan (bulan)**.
-  - **Urutan produksi** dihitung **per produk (Kode SKU) dan berlanjut sepanjang tahun**, tidak kembali ke 01 setiap bulan. Contoh: produksi ke-4 tahun 2026 di bulan April, produksi berikutnya di bulan Desember menjadi ke-05. Urutan kembali ke 01 pada tahun baru.
+  - **Urutan produksi** (3 digit) berlanjut sepanjang tahun, tidak kembali ke 001 setiap bulan, dan kembali ke 001 pada tahun baru. Dihitung per produk (Kode SKU) — atau untuk semua produk sekaligus bila Admin memilih *Semua produk* di menu Kop Surat & PR → Penomoran batch.
   - Saran otomatis = urutan tertinggi produk itu di tahun produksi (dari aplikasi dan tab Nomor Batch) + 1. Generator juga menampilkan riwayat nomor batch produk tersebut.
   - **Kode SKU** diambil dari tab KODE SKU.
 - Produk varian (beda ukuran, sachet, atau pouch) memakai Kode SKU induknya, sesuai sel yang digabung (merge) di tab KODE SKU.
