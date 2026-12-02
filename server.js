@@ -173,7 +173,8 @@ app.post('/api/logout', (req, res) => {
   res.setHeader('Set-Cookie', 'sid=; HttpOnly; Path=/; Max-Age=0');
   res.json({ ok: true });
 });
-app.get('/api/me', (req, res) => res.json({ user: publicUser(req.user) || null, suppliers: SUPPLIERS, supplier_undecided: SUPPLIER_UNDECIDED, divisions: DIVISIONS, duplicate_days: DUPLICATE_WINDOW_DAYS, sticker_suppliers: STICKER_SUPPLIERS }));
+const APP_VERSION = require('./package.json').version;
+app.get('/api/me', (req, res) => res.json({ version: APP_VERSION, user: publicUser(req.user) || null, suppliers: SUPPLIERS, supplier_undecided: SUPPLIER_UNDECIDED, divisions: DIVISIONS, duplicate_days: DUPLICATE_WINDOW_DAYS, sticker_suppliers: STICKER_SUPPLIERS }));
 app.get('/api/me/signature', auth(), (req, res) => res.json({ signature: req.user.signature || null }));
 app.put('/api/me/signature', auth(), (req, res) => {
   const sig = String(req.body.signature || '');
@@ -1298,7 +1299,7 @@ app.get('/api/stats', auth(), (req, res) => {
 // Health check for hosting platforms / uptime monitors.
 app.get('/healthz', (req, res) => {
   db.prepare('SELECT 1').get();
-  res.json({ ok: true });
+  res.json({ ok: true, version: APP_VERSION });
 });
 
 // ---------- static & errors ----------

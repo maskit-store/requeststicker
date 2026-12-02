@@ -191,7 +191,7 @@ window.addEventListener('hashchange', () => {
 });
 
 async function boot() {
-  try { const me = await api('/api/me'); state.user = me.user; state.suppliers = me.suppliers; state.divisions = me.divisions || []; state.dupDays = me.duplicate_days || 30; }
+  try { const me = await api('/api/me'); state.user = me.user; state.suppliers = me.suppliers; state.divisions = me.divisions || []; state.dupDays = me.duplicate_days || 30; state.version = me.version; }
   catch { state.user = null; }
   render();
 }
@@ -252,7 +252,7 @@ function renderShell(app) {
     <aside class="side" id="side">
       <div class="brand">${LOGO_ICON}<span>Request Cetak<small>Sticker & Kemasan · Sainsgo</small></span></div>
       <nav class="nav">${links.map(([r, t]) => `<a href="#/${r}" data-r="${r}">${navIcon(r)}<span>${t}</span></a>`).join('')}</nav>
-      <div class="who"><span class="avatar">${esc(initials)}</span><div><b>${esc(u.name)}</b><span>${esc(ROLE[u.role])}${u.division ? ' · ' + esc(u.division) : ''}</span></div>
+      <div class="who"><span class="avatar">${esc(initials)}</span><div><b>${esc(u.name)}</b><span>${esc(ROLE[u.role])}${u.division ? ' · ' + esc(u.division) : ''}</span><small class="ver">Versi ${esc(state.version || '-')}</small></div>
         <button id="logout" class="icon-btn" title="Keluar" aria-label="Keluar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H4"/></svg></button></div>
     </aside>
     <div class="scrim" id="scrim"></div>
@@ -294,7 +294,7 @@ function renderLogin(app) {
     await busy(e.submitter || $('#lf button'), async () => {
       const r = await api('/api/login', { method: 'POST', body: Object.fromEntries(fd) });
       state.user = r.user;
-      const me = await api('/api/me'); state.suppliers = me.suppliers; state.divisions = me.divisions || [];
+      const me = await api('/api/me'); state.suppliers = me.suppliers; state.divisions = me.divisions || []; state.version = me.version;
       app.innerHTML = ''; render();
     });
   };
@@ -1065,6 +1065,16 @@ function openGenerator({ variantId, title, itemId, qty = 0, batches = [], onDone
       <span><b>Sticker / kemasan ini mencantumkan nomor batch & expired</b><br><span class="small muted">Hilangkan centang bila kemasan ini dicetak <b>tanpa</b> nomor batch & expired.</span></span></label>
     <div class="callout warn hidden" id="g-nbinfo"><b>Tanpa nomor batch & expired.</b> Semua tulisan nomor batch & expired di file sticker — termasuk label seperti “BN.” dan “EXP.” — akan <b>dihapus</b> dari file siap cetak. File asli di Google Drive tidak berubah. Pilihan ini diingat untuk produk ini.</div>
     <div id="g-batchwrap">
+    ${itemId && qty ? `<div class="splitbox">
+      <div class="row between"><b>Pembagian batch</b><span class="small muted">Jumlah request: <b>${fmtNum(qty)} pcs</b></span></div>
+      <div class="small muted">Satu request bisa dicetak dengan beberapa nomor batch (mis. ${fmtNum(qty)} pcs → beberapa batch). Isi jumlah batch, atau pcs per batch lalu klik <b>Bagi rata</b>; jumlah pcs, tanggal produksi & urutan tiap batch tetap bisa diubah.</div>
+      <div class="row" style="align-items:flex-end">
+        <label class="f" style="max-width:150px">Jumlah batch<input class="input" type="number" id="g-nparts" min="1" max="50" value="1"></label>
+        <label class="f" style="max-width:180px">atau pcs per batch<input class="input" type="number" id="g-per" min="1" placeholder="mis. 1000"></label>
+        <button class="btn sm" type="button" id="g-even">Bagi rata</button>
+      </div>
+      <div id="g-parts"></div>
+    </div>` : ''}
     <div class="callout small">Format nomor batch: <span class="mono">NNN·BB·TT·SKU</span> — <b>3 digit urutan produksi</b>, 2 digit bulan, 2 digit tahun produksi, lalu kode SKU (mis. <span class="mono">0011126A28</span>).
       Cukup isi <b>tanggal produksi</b> dan <b>masa simpan (bulan)</b>; expired = tanggal produksi + masa simpan + 1 bulan cadangan. Urutan produksi berlanjut sepanjang tahun dan kembali ke 001 di tahun baru.</div>
     <div class="grid2">
@@ -1077,16 +1087,6 @@ function openGenerator({ variantId, title, itemId, qty = 0, batches = [], onDone
       <div class="seqinfo" id="g-seqinfo" style="grid-column:1/-1"></div>
     </div>
     <div class="plan" id="g-plan"><span class="spin"></span></div>
-    ${itemId && qty ? `<div class="splitbox">
-      <div class="row between"><b>Pembagian batch</b><span class="small muted">Jumlah request: <b>${fmtNum(qty)} pcs</b></span></div>
-      <div class="small muted">Satu request bisa dicetak dengan beberapa nomor batch (mis. ${fmtNum(qty)} pcs → beberapa batch). Isi jumlah batch, atau pcs per batch lalu klik <b>Bagi rata</b>; jumlah pcs, tanggal produksi & urutan tiap batch tetap bisa diubah.</div>
-      <div class="row" style="align-items:flex-end">
-        <label class="f" style="max-width:150px">Jumlah batch<input class="input" type="number" id="g-nparts" min="1" max="50" value="1"></label>
-        <label class="f" style="max-width:180px">atau pcs per batch<input class="input" type="number" id="g-per" min="1" placeholder="mis. 1000"></label>
-        <button class="btn sm" type="button" id="g-even">Bagi rata</button>
-      </div>
-      <div id="g-parts"></div>
-    </div>` : ''}
     ${isAdmin ? `<details class="small"><summary>Isi manual (khusus admin, di luar aturan POB)</summary>
       <div class="grid2" style="margin-top:8px">
         <label class="f">Nomor batch<input class="input mono" id="g-mbatch" autocomplete="off"></label>

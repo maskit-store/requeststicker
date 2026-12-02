@@ -1,6 +1,6 @@
 {
   "name": "requeststicker",
-  "version": "1.0.0",
+  "version": "1.5.0",
   "description": "Sistem request cetak sticker kemasan (admin & user) dengan katalog dari Google Drive, persetujuan Desainer & Purchasing, Purchase Request, dan laporan PDF.",
   "main": "app.js",
   "private": true,
