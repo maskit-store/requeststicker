@@ -193,20 +193,38 @@ async function purchasePdf(stream, { pr, request, company, baseUrl, creatorSigna
       doc.font('Helvetica').fontSize(8.5).fillColor(C.ink).text(`${i + 1}. ${it.product_code ? it.product_code + ' - ' : ''}${it.product_name} (${it.dimension || '-'})`, L, doc.y, { width: W });
       // Vendor hanya menerima FILE JADI (sudah berisi nomor batch & expired) — tidak ada file mentah/master.
       if ((it.batches || []).length > 1) {
-        // split production: one print file per batch number
-        doc.font('Helvetica-Bold').fontSize(8.3).fillColor(C.ink).text(`Dibagi ${it.batches.length} batch (total ${Number(it.qty).toLocaleString('id-ID')} pcs):`, L + 14, doc.y, { width: W - 14 });
-        it.batches.forEach((b, bi) => {
-          if (doc.y + 22 > bottomLimit()) doc.addPage();
-          doc.font('Courier-Bold').fontSize(8).fillColor(C.ink).text(`${bi + 1}. BN ${b.batch}  EXP ${b.exp}  —  ${Number(b.qty || 0).toLocaleString('id-ID')} pcs`, L + 22, doc.y, { width: W - 22 });
-          if (b.uuid) {
-            const bu = `${baseUrl}/files/${b.uuid}`;
-            doc.font('Courier').fontSize(7.6).fillColor(C.link).text(bu, L + 34, doc.y, { width: W - 34, link: bu, underline: true });
-          }
+        // Split production: one print file per batch number. Every link is labelled with its batch so the
+        // vendor prints each file only for its own batch & quantity.
+        const n = it.batches.length;
+        doc.font('Helvetica-Bold').fontSize(8.3).fillColor(C.ink)
+          .text(`Dicetak dalam ${n} batch — total ${Number(it.qty).toLocaleString('id-ID')} pcs. Setiap batch memakai FILE BERBEDA:`, L + 14, doc.y, { width: W - 14 });
+        doc.font('Helvetica-Oblique').fontSize(7.8).fillColor(C.muted)
+          .text('Cetak setiap file hanya sejumlah pcs yang tertera, jangan tukar file antar batch, dan pisahkan / beri label hasil cetak per nomor batch.', L + 14, doc.y, { width: W - 14 });
+        doc.moveDown(0.3);
+        const x = L + 14, w = W - 14, pad = 5;
+        it.batches.forEach((bt, bi) => {
+          const url = bt.uuid ? `${baseUrl}/files/${bt.uuid}` : '';
+          const l1 = `FILE BATCH ${bi + 1} DARI ${n}`;
+          const l2 = `Nomor batch: BN ${bt.batch}     Expired: EXP ${bt.exp}     Jumlah cetak: ${Number(bt.qty || 0).toLocaleString('id-ID')} pcs`;
+          const l3 = `Link file batch ${bi + 1} (berisi BN ${bt.batch} · EXP ${bt.exp}):`;
+          doc.font('Courier').fontSize(7.8);
+          const urlH = url ? doc.heightOfString(url, { width: w - 2 * pad }) : doc.heightOfString('File cetak menyusul', { width: w - 2 * pad });
+          const h = pad + 10 + 11 + 10 + urlH + pad;
+          if (doc.y + h > bottomLimit()) doc.addPage();
+          const y0 = doc.y;
+          doc.save().roundedRect(x, y0, w, h, 3).fillAndStroke(bi % 2 ? '#ffffff' : '#f3faf9', '#b9d9d6').restore();
+          doc.save().rect(x, y0, 3, h).fill(C.brand).restore();
+          doc.font('Helvetica-Bold').fontSize(8).fillColor(C.brand).text(l1, x + pad + 3, y0 + pad, { width: w - 2 * pad, lineBreak: false });
+          doc.font('Courier-Bold').fontSize(8.3).fillColor(C.ink).text(l2, x + pad + 3, y0 + pad + 10, { width: w - 2 * pad - 3, lineBreak: false });
+          doc.font('Helvetica').fontSize(7.8).fillColor(C.muted).text(l3, x + pad + 3, y0 + pad + 21, { width: w - 2 * pad - 3, lineBreak: false });
+          if (url) doc.font('Courier').fontSize(7.8).fillColor(C.link).text(url, x + pad + 3, y0 + pad + 31, { width: w - 2 * pad - 3, link: url, underline: true });
+          else doc.font('Helvetica-Oblique').fontSize(7.8).fillColor(C.muted).text('File cetak menyusul', x + pad + 3, y0 + pad + 31, { width: w - 2 * pad - 3 });
+          doc.y = y0 + h + 4;
         });
         if (it.vendor_note) {
           doc.font('Helvetica-Bold').fontSize(8.3).fillColor(C.ink).text('Catatan desain: ', L + 14, doc.y, { width: W - 14, continued: true }).font('Helvetica').text(it.vendor_note);
         }
-        doc.moveDown(0.25);
+        doc.moveDown(0.35);
         return;
       }
       if (it.batch_mode === 'none') {
@@ -231,7 +249,10 @@ async function purchasePdf(stream, { pr, request, company, baseUrl, creatorSigna
     doc.fillColor(C.ink);
   });
   block('Ketentuan', () => {
-    TERMS.forEach((t, i) => doc.font('Helvetica').fontSize(8.6).fillColor(C.ink).text(`${i + 1}.  ${t}`, L, doc.y, { width: W, align: 'justify' }));
+    const terms = items.some(it => (it.batches || []).length > 1)
+      ? [...TERMS, 'Untuk sticker yang dicetak dalam beberapa batch, setiap link file hanya untuk nomor batch & jumlah yang tertera; hasil cetak dipisahkan dan diberi label per nomor batch saat dikirim.']
+      : TERMS;
+    terms.forEach((t, i) => doc.font('Helvetica').fontSize(8.6).fillColor(C.ink).text(`${i + 1}.  ${t}`, L, doc.y, { width: W, align: 'justify' }));
     if (pr.notes) doc.font('Helvetica-Bold').fontSize(8.6).text('Catatan: ', L, doc.y, { continued: true }).font('Helvetica').text(pr.notes, { width: W });
   });
 
