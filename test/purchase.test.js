@@ -98,10 +98,90 @@ test('purchase request: only after approval, numbered, formal PDF', async () => 
   // vendor details are remembered for the next PR
   const again = (await admin(`/api/requests/${r.id}/purchase-requests/draft?supplier=${encodeURIComponent('Juke Sachet & Pouch')}`)).data;
   assert.strictEqual(again.vendor.contact_person, 'Ibu Rina');
-  const second = (await (await login('purchasing'))(`/api/requests/${r.id}/purchase-requests`, { supplier: 'Juke Sachet & Pouch', pr_date: '2026-11-24' })).data;
-  assert.strictEqual(second.number, 'PR/SKI/2026/11/0002');
+  // the same design cannot be put in a second Purchase Request
+  const second = await (await login('purchasing'))(`/api/requests/${r.id}/purchase-requests`, { supplier: 'Juke Sachet & Pouch', pr_date: '2026-11-24' });
+  assert.strictEqual(second.status, 400);
   const detail = (await admin(`/api/requests/${r.id}`)).data;
-  assert.strictEqual(detail.purchase_requests.length, 2);
+  assert.strictEqual(detail.purchase_requests.length, 1);
+  assert.strictEqual(detail.items[0].pr_number, 'PR/SKI/2026/11/0001');
+});
+
+test('one Purchase Request per vendor combines designs from several requests', async () => {
+  const pur = await login('purchasing');
+  const admin = await login('admin', 'admin123');
+  const mk = async (who, code, qty) => {
+    const c = await login(who);
+    const p = (await c('/api/products?q=' + code)).data[0];
+    const v = (await c('/api/products/' + p.id)).data.variants[0];
+    const r = (await c('/api/requests', { request_date: '2026-12-10', needed_date: '2026-12-20', items: [{ variant_id: v.id, qty, supplier: 'Kame' }], confirm_duplicates: true })).data;
+    await prep(r.id);
+    for (const w of ['desainer', 'purchasing']) await (await login(w))(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG });
+    return r;
+  };
+  const r1 = await mk('user', 'M141', 1000);
+  const r2 = await mk('desainer', 'W057', 500);
+  const pending = (await pur('/api/purchase-requests/pending?supplier=Kame')).data;
+  const kame = pending.groups.find(g => g.supplier === 'Kame');
+  const ids = kame.items.filter(i => [r1.id, r2.id].includes(i.request_id)).map(i => i.id);
+  assert.strictEqual(ids.length, 2);
+  const pr = (await pur('/api/purchase-requests', { supplier: 'Kame', item_ids: ids, vendor_contact: 'Ibu Sari', pr_date: '2026-12-11' })).data;
+  assert.strictEqual(pr.items.length, 2);
+  assert.deepStrictEqual(new Set(pr.items.map(i => i.request_number)), new Set([r1.number, r2.number]));
+  // both requests are now "Naik Cetak" and the items are no longer pending
+  for (const r of [r1, r2]) assert.strictEqual((await admin('/api/requests/' + r.id)).data.status, 'sent');
+  const after = (await pur('/api/purchase-requests/pending?supplier=Kame')).data.groups.flatMap(g => g.items).map(i => i.id);
+  assert.ok(!after.some(id => ids.includes(id)));
+  const list = (await pur('/api/purchase-requests')).data.find(x => x.id === pr.id);
+  assert.strictEqual(list.item_count, 2);
+  assert.match(list.request_numbers, new RegExp(r2.number));
+  const pdf = await pur(pr.pdf_url);
+  assert.strictEqual(pdf.status, 200);
+  // deleting the PR frees the designs again
+  assert.strictEqual((await pur('/api/purchase-requests/' + pr.id, null, 'DELETE')).status, 200);
+  const again = (await pur('/api/purchase-requests/pending?supplier=Kame')).data.groups.flatMap(g => g.items).map(i => i.id);
+  assert.ok(ids.every(id => again.includes(id)));
+});
+
+test('designs can be edited, deleted or rejected one by one', async () => {
+  const u = await login('user');
+  const prod = async code => { const p = (await u('/api/products?q=' + code)).data[0]; return (await u('/api/products/' + p.id)).data.variants[0]; };
+  const r = (await u('/api/requests', { request_date: '2026-12-12', items: [
+    { variant_id: (await prod('M141')).id, qty: 100, supplier: 'PWD' },
+    { variant_id: (await prod('W057')).id, qty: 200, supplier: 'Kame' },
+    { variant_id: (await prod('D001')).id, qty: 300, supplier: 'Kame' },
+  ], confirm_duplicates: true })).data;
+  const [a, b, c] = r.items;
+  // requester edits and deletes one design before any ACC
+  assert.strictEqual((await u(`/api/request-items/${a.id}/edit`, { qty: 150, notes: 'revisi' }, 'PUT')).status, 200);
+  assert.strictEqual((await u(`/api/request-items/${c.id}`, null, 'DELETE')).status, 200);
+  let d = (await u('/api/requests/' + r.id)).data;
+  assert.strictEqual(d.items.length, 2);
+  assert.strictEqual(d.items.find(i => i.id === a.id).qty, 150);
+  // design team rejects one design only
+  const des = await login('desainer');
+  assert.strictEqual((await des(`/api/request-items/${b.id}/reject`, {}, 'POST')).status, 400, 'reason required');
+  assert.strictEqual((await des(`/api/request-items/${b.id}/reject`, { note: 'File lama, tunggu revisi' }, 'POST')).status, 200);
+  d = (await u('/api/requests/' + r.id)).data;
+  assert.strictEqual(d.status, 'pending', 'other designs continue');
+  assert.strictEqual(d.items.find(i => i.id === b.id).item_status, 'rejected');
+  // rejected designs do not block ACC and are left out of the PR
+  await prep(r.id);
+  for (const w of ['desainer', 'purchasing']) assert.strictEqual((await (await login(w))(`/api/requests/${r.id}/approve`, { decision: 'approved', signature: SIG })).status, 200);
+  const pend = (await (await login('purchasing'))('/api/purchase-requests/pending')).data.groups.flatMap(g => g.items).map(i => i.id);
+  assert.ok(pend.includes(a.id) && !pend.includes(b.id));
+  // after ACC the requester can no longer change it alone
+  assert.strictEqual((await u(`/api/request-items/${a.id}/edit`, { qty: 10 }, 'PUT')).status, 403);
+  // purchasing may still adjust a quantity
+  assert.strictEqual((await (await login('purchasing'))(`/api/request-items/${a.id}/edit`, { qty: 120 }, 'PUT')).status, 200);
+  // rejecting the last active design rejects the request
+  const r2 = (await u('/api/requests', { request_date: '2026-12-12', items: [{ variant_id: (await prod('M141')).id, qty: 10, supplier: 'PWD' }], confirm_duplicates: true })).data;
+  await des(`/api/request-items/${r2.items[0].id}/reject`, { note: 'Tidak perlu' }, 'POST');
+  assert.strictEqual((await u('/api/requests/' + r2.id)).data.status, 'rejected');
+  // the requester fixes it → back to pending
+  assert.strictEqual((await u(`/api/request-items/${r2.items[0].id}/edit`, { qty: 20 }, 'PUT')).status, 200);
+  d = (await u('/api/requests/' + r2.id)).data;
+  assert.strictEqual(d.status, 'pending');
+  assert.strictEqual(d.items[0].item_status, '');
 });
 
 test('company letterhead settings', async () => {

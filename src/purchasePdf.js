@@ -134,6 +134,7 @@ async function purchasePdf(stream, { pr, request, company, baseUrl, creatorSigna
       { f: 'Helvetica-Bold', s: 8.8, t: `${it.product_code ? it.product_code + ' - ' : ''}${it.product_name}` },
       { f: 'Helvetica', s: 8, t: `Brand: ${it.brand}${it.volume ? ' · ' + it.volume : ''}` },
       { f: 'Helvetica', s: 8, t: `Desain: ${it.variant_name}` },
+      ...(request.multi && it.request_number ? [{ f: 'Helvetica', s: 7.6, t: `Ref. ${it.request_number} · ${it.requester_name || ''}${it.division ? ' (' + it.division + ')' : ''}` }] : []),
       ...(it.batch_mode === 'none' ? [{ f: 'Helvetica-Bold', s: 8, t: 'Tanpa nomor batch & expired' }]
         : (it.batches || []).length > 1 ? [{ f: 'Helvetica-Bold', s: 8, t: `Dibagi ${it.batches.length} batch — rincian di bagian File Cetak` }]
         : it.batch_number || it.exp_code ? [{ f: 'Courier-Bold', s: 8, t: `BN ${it.batch_number || '-'}  EXP ${it.exp_code || '-'}` }] : []),

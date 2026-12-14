@@ -180,6 +180,7 @@ const ROUTES = {
   'katalog': { title: 'Katalog Sticker', view: viewCatalog },
   'laporan': { title: 'Laporan PDF', view: viewReports, roles: ['admin', ...APPROVERS] },
   'data-batch': { title: 'Data Batch & ACC', view: viewBatchData, roles: BATCH_DATA_ROLES },
+  'pr': { title: 'Purchase Request', view: viewPurchase, roles: ['admin', 'purchasing'] },
   'pengguna': { title: 'Pengguna', view: viewUsers, roles: ['admin'] },
   'profil': { title: 'Profil & Tanda Tangan', view: viewProfile },
   'kop': { title: 'Kop Surat & Purchase Request', view: viewCompany, roles: ['admin'] },
@@ -221,6 +222,7 @@ const NAV_ICON = {
   generator: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h2M7 14h6M15 10h2"/>',
   katalog: '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
   laporan: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 14h8M8 17h5"/>',
+  pr: '<path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
   'data-batch': '<ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6"/><path d="M4.5 12v6c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-6"/>',
   pengguna: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18.5 14.8c1.6.8 2.6 2.6 3 5.2"/>',
   kop: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
@@ -236,6 +238,7 @@ function renderShell(app) {
     ...(APPROVERS.includes(u.role) ? [['persetujuan', 'Persetujuan <span class="count hidden" id="cnt-ap"></span>']] : []),
     ...(['admin', 'desainer'].includes(u.role) ? [['generator', 'Generator Batch & Exp']] : []),
     ['katalog', CATALOG_ROLES.includes(u.role) ? 'Kelola Katalog' : 'Katalog Sticker'],
+    ...(['admin', 'purchasing'].includes(u.role) ? [['pr', 'Purchase Request']] : []),
     ...(BATCH_DATA_ROLES.includes(u.role) ? [['data-batch', 'Data Batch & ACC']] : []),
     ...(u.role === 'admin' || APPROVERS.includes(u.role) ? [['laporan', 'Laporan PDF']] : []),
     ...(u.role === 'admin' ? [['pengguna', 'Pengguna']] : []),
@@ -847,8 +850,13 @@ function renderRequestModal(m, r, reload) {
   const suppliers = [...new Set(r.items.map(i => i.supplier))].filter(sp => sp !== UNDECIDED);
   const undecided = r.items.filter(i => i.supplier === UNDECIDED).length;
   const editable = !['sent', 'done', 'cancelled'].includes(r.status);
-  const actCol = (canGen || canDesign) && editable;
   const canPR = ['admin', 'purchasing'].includes(u.role);
+  const staffItem = ['admin', 'desainer', 'manager_desain', 'purchasing'].includes(u.role);
+  const ownOpen = r.requester_id === u.id && ['pending', 'rejected'].includes(r.status) && !r.approvals.some(a => a.decision === 'approved');
+  const itemOpen = it => editable && !it.pr_id;
+  const canEditItem = it => itemOpen(it) && (staffItem || ownOpen);
+  const canDeleteItem = it => itemOpen(it) && (isAdmin || ownOpen) && r.items.length > 1;
+  const actCol = editable && ((canGen || canDesign) || r.items.some(it => canEditItem(it) || canDeleteItem(it)));
   $('.modal-head h2', m.el).innerHTML = `${esc(r.number)} ${badge(r.status)}`;
   $('.modal-body', m.el).innerHTML = `
     ${progressFull(r)}
@@ -861,9 +869,11 @@ function renderRequestModal(m, r, reload) {
       ${r.status_note ? `<dt>Catatan status</dt><dd style="font-weight:400">${esc(r.status_note)}</dd>` : ''}
     </dl>
     <div class="card"><div class="table-wrap"><table class="t cards-sm items-t"><thead><tr><th></th><th>Sticker</th><th>Ukuran</th><th>Jumlah</th><th>Supplier</th><th>Batch / Exp</th>${actCol ? '<th></th>' : ''}</tr></thead><tbody>
-    ${r.items.map(it => `<tr>
+    ${r.items.map(it => `<tr class="${it.item_status === 'rejected' ? 'item-rejected' : ''}">
       <td class="cell-thumb">${it.drive_file_id ? `<span class="thumb lg" ${bgThumb(it.drive_file_id, 300)} data-zoom="${esc(it.drive_file_id)}" data-caption="${esc(it.variant_name)}"></span>` : '<span class="thumb lg thumb-manual">✍️</span>'}</td>
       <td class="cell-main"><div class="small muted">${esc(it.brand)} ${pkgBadge(it.package_type)} ${it.is_manual ? '<span class="tag manual">Input manual</span>' : ''}</div><b>${esc(it.product_code ? it.product_code + '. ' : '')}${esc(it.product_name)}</b><div class="small">${esc(it.variant_name)}${it.volume ? ' · ' + esc(it.volume) : ''}</div>
+        ${it.item_status === 'rejected' ? `<div class="rejnote"><b>Desain ditolak</b>${it.rejected_by ? ` oleh ${esc(it.rejected_by)}` : ''}: ${esc(it.reject_note || '-')}${ownOpen ? '<br><span class="small">Perbaiki lewat <b>Ubah</b> untuk mengajukan desain ini lagi, atau <b>Hapus</b>.</span>' : ''}</div>` : ''}
+        ${it.pr_number ? `<div class="small"><span class="tag">PR ${esc(it.pr_number)}</span></div>` : ''}
         ${it.notes ? `<div class="small muted">Catatan pemohon: ${esc(it.notes)}</div>` : ''}
         ${it.vendor_note ? `<div class="vnote"><b>Catatan desain untuk vendor:</b> ${esc(it.vendor_note)}</div>` : ''}
         <div class="row small" style="margin-top:4px">${it.drive_link ? `<a href="${esc(it.drive_link)}" target="_blank" rel="noopener">${ICON.drive} File mentah</a>` : ''}
@@ -879,7 +889,10 @@ function renderRequestModal(m, r, reload) {
         : `<span class="${it.design_ready ? 'muted' : 'tag warn'}" style="font-family:inherit">Belum diproses desain</span>`}</td>
       ${actCol ? `<td><div class="stack" style="gap:6px">${canGen ? (it.variant_id && it.file_type === 'pdf' ? `<button class="btn sm ${it.design_ready ? '' : 'primary'}" data-gen="${it.id}">${it.generated_uuid ? 'Ubah' : 'Proses'} Batch & File Cetak</button>`
         : `<button class="btn sm ${it.design_ready ? '' : 'primary'}" data-bn="${it.id}">Catat Batch/Exp</button>${it.batch_mode === 'none' ? '' : `<button class="btn sm" data-nb="${it.id}">Tanpa batch & expired</button>`}`) : ''}
-        ${canDesign ? `<button class="btn sm" data-ded="${it.id}">Edit detail & catatan</button>` : ''}</div></td>` : ''}
+        ${canDesign ? `<button class="btn sm" data-ded="${it.id}">Edit detail & catatan</button>` : ''}
+        ${canEditItem(it) ? `<button class="btn sm" data-iedit="${it.id}">Ubah ${ownOpen && !staffItem ? '' : 'jumlah'}</button>` : ''}
+        ${canDeleteItem(it) ? `<button class="btn sm danger" data-idel="${it.id}">Hapus desain</button>` : ''}
+        ${staffItem && itemOpen(it) ? (it.item_status === 'rejected' ? `<button class="btn sm" data-irestore="${it.id}">Aktifkan lagi</button>` : `<button class="btn sm danger ghost" data-irej="${it.id}">Tolak desain ini</button>`) : ''}</div></td>` : ''}
     </tr>`).join('')}</tbody></table></div></div>
     <div><h3 style="margin-bottom:8px">Persetujuan & tanda tangan</h3>
       <div class="approvals">${APPROVERS.map(role => {
@@ -922,6 +935,26 @@ function renderRequestModal(m, r, reload) {
 
   $('#pdf-sup', m.el)?.addEventListener('change', e => { if (e.target.value) window.open(`/api/requests/${r.id}/pdf?supplier=${encodeURIComponent(e.target.value)}`, '_blank'); e.target.value = ''; });
   $$('[data-ded]', m.el).forEach(b => b.onclick = () => openDesignEdit(r.items.find(x => x.id === +b.dataset.ded), reload));
+  $$('[data-iedit]', m.el).forEach(b => b.onclick = () => openItemEdit(r.items.find(x => x.id === +b.dataset.iedit), { own: ownOpen && !staffItem, canSupplier: ownOpen || canPR }, reload));
+  $$('[data-idel]', m.el).forEach(b => b.onclick = () => {
+    const it = r.items.find(x => x.id === +b.dataset.idel);
+    if (!confirm(`Hapus desain "${it.product_name}" dari request ini? Desain lain tetap diproses.`)) return;
+    busy(b, async () => { await api('/api/request-items/' + it.id, { method: 'DELETE' }); toast('Desain dihapus dari request'); await reload(); refreshList(); });
+  });
+  $$('[data-irej]', m.el).forEach(b => b.onclick = () => {
+    const it = r.items.find(x => x.id === +b.dataset.irej);
+    const mm = modal('Tolak satu desain', `<div><b>${esc(it.product_code ? it.product_code + '. ' : '')}${esc(it.product_name)}</b><div class="small muted">${esc(it.variant_name)} · ${fmtNum(it.qty)} pcs</div></div>
+      <div class="callout small">Hanya desain ini yang ditolak — desain lain di request tetap diproses. Pemohon melihat alasannya dan bisa memperbaiki lalu mengajukannya lagi.</div>
+      <label class="f">Alasan penolakan<textarea class="input" id="rj-note" placeholder="mis. file belum revisi, ukuran salah, stok masih ada"></textarea></label>`,
+    { foot: '<button class="btn" data-close>Batal</button><button class="btn danger" id="rj-ok">Tolak desain ini</button>' });
+    $('#rj-ok', mm.el).onclick = e => busy(e.target, async () => {
+      const res = await api(`/api/request-items/${it.id}/reject`, { method: 'POST', body: { note: $('#rj-note', mm.el).value } });
+      mm.close(); toast(res.all_rejected ? 'Semua desain ditolak — request ditolak' : 'Desain ditolak'); await reload(); refreshList();
+    });
+  });
+  $$('[data-irestore]', m.el).forEach(b => b.onclick = () => busy(b, async () => {
+    await api(`/api/request-items/${b.dataset.irestore}/restore`, { method: 'POST' }); toast('Desain diaktifkan lagi'); await reload(); refreshList();
+  }));
   $$('[data-gen]', m.el).forEach(b => b.onclick = () => {
     const it = r.items.find(x => x.id === +b.dataset.gen);
     if (!it.variant_id) return toast('Sticker asli sudah tidak ada di katalog.', true);
@@ -948,7 +981,7 @@ function renderRequestModal(m, r, reload) {
       mm.close(); toast('Tersimpan'); await reload();
     });
   });
-  $$('[data-pr]', m.el).forEach(b => b.onclick = () => openPurchaseRequest(r, b.dataset.pr, reload));
+  $$('[data-pr]', m.el).forEach(b => b.onclick = () => openVendorPR(b.dataset.pr, { focusRequest: r.id }, reload));
   $$('[data-sup]', m.el).forEach(b => b.onclick = () => {
     const it = r.items.find(x => x.id === +b.dataset.sup);
     const cur = it.supplier.startsWith('Lainnya: ') ? 'Lainnya' : it.supplier;
@@ -1511,6 +1544,126 @@ async function openAddProduct(reload) {
 }
 
 // ---------------- purchase request ----------------
+// Change one design of a submitted request (quantity / supplier / note).
+function openItemEdit(it, { own, canSupplier }, reload) {
+  const opts = suppliersFor(it.package_type || 'sticker');
+  const cur = it.supplier.startsWith('Lainnya: ') ? 'Lainnya' : it.supplier;
+  const m = modal('Ubah desain di request', `
+    <div><div class="small muted">${esc(it.brand)}</div><b>${esc(it.product_code ? it.product_code + '. ' : '')}${esc(it.product_name)}</b><div class="small">${esc(it.variant_name)}</div></div>
+    ${it.item_status === 'rejected' && own ? '<div class="callout small">Setelah disimpan, desain ini <b>diajukan lagi</b> untuk diperiksa tim desain.</div>' : ''}
+    ${(it.batches || []).length > 1 ? '<div class="callout warn small">Desain ini sudah dibagi ke beberapa batch. Bila jumlah diubah, pembagian batch dihapus dan tim desain perlu membaginya lagi.</div>' : ''}
+    <div class="grid2">
+      <label class="f">Jumlah cetak (pcs)<input class="input" type="number" min="1" id="ie-qty" value="${it.qty}"></label>
+      ${canSupplier ? `<label class="f">Supplier<select class="input" id="ie-sup">${opts.map(sp => `<option value="${esc(sp)}" ${sp === cur ? 'selected' : ''}>${esc(supOption(sp))}</option>`).join('')}</select></label>` : ''}
+    </div>
+    ${canSupplier ? `<label class="f ${cur === 'Lainnya' ? '' : 'hidden'}" id="ie-other-w">Nama supplier lainnya<input class="input" id="ie-other" value="${esc(it.supplier.replace(/^Lainnya:\s*/, ''))}"></label>` : ''}
+    <label class="f">Catatan <span class="hint">(opsional)</span><input class="input" id="ie-note" value="${esc(it.notes || '')}"></label>`,
+  { foot: '<button class="btn" data-close>Batal</button><button class="btn primary" id="ie-ok">Simpan</button>' });
+  $('#ie-sup', m.el)?.addEventListener('change', e => $('#ie-other-w', m.el).classList.toggle('hidden', e.target.value !== 'Lainnya'));
+  $('#ie-ok', m.el).onclick = e => busy(e.target, async () => {
+    const body = { qty: $('#ie-qty', m.el).value, notes: $('#ie-note', m.el).value };
+    if ($('#ie-sup', m.el)) { body.supplier = $('#ie-sup', m.el).value; body.supplier_other = $('#ie-other', m.el)?.value; }
+    const res = await api(`/api/request-items/${it.id}/edit`, { method: 'PUT', body });
+    m.close(); toast(res.split_reset ? 'Disimpan — pembagian batch dihapus, tim desain perlu membagi ulang' : 'Desain diperbarui'); await reload(); refreshList();
+  });
+}
+
+// One Purchase Request per vendor: every approved design not yet in a PR, from any request / requester.
+async function openVendorPR(supplier, { focusRequest = null, group = null } = {}, reload) {
+  const d = await api('/api/purchase-requests/pending?supplier=' + encodeURIComponent(supplier));
+  const g = group || d.groups.find(x => x.supplier === supplier);
+  if (!g || !g.items.length) return toast('Semua desain untuk vendor ini sudah masuk Purchase Request.', true);
+  const v = g.vendor || {};
+  const reqs = [...new Set(g.items.map(i => i.request_number))];
+  const needed = g.items.map(i => i.needed_date).filter(Boolean).sort()[0] || '';
+  const m = modal(`Purchase Request — ${esc(supplier.replace(/^Lainnya:\s*/, ''))}`, `
+    <div class="callout small">Satu PR untuk vendor ini berisi <b>${g.items.length} desain</b> dari <b>${reqs.length} request</b> yang sudah di-ACC dan belum dibuatkan PR. Hilangkan centang pada desain yang belum ingin dipesan.
+      Kop surat & alamat kirim diatur di menu <a href="#/kop">Kop Surat & PR</a>.</div>
+    <h3>Vendor</h3>
+    <div class="grid2">
+      <label class="f">Nama vendor<input class="input" id="pr-vname" value="${esc(v.name || '')}"></label>
+      <label class="f">Up. (contact person)<input class="input" id="pr-vcontact" value="${esc(v.contact_person || '')}"></label>
+      <label class="f">Telepon / WA<input class="input" id="pr-vphone" value="${esc(v.phone || '')}"></label>
+      <label class="f">Email<input class="input" id="pr-vemail" value="${esc(v.email || '')}"></label>
+    </div>
+    <label class="f">Alamat vendor<textarea class="input" id="pr-vaddr" style="min-height:52px">${esc(v.address || '')}</textarea></label>
+    <h3>Detail PR</h3>
+    <div class="grid2">
+      <label class="f">Tanggal PR<input class="input" type="date" id="pr-date" value="${esc(d.pr_date)}"></label>
+      <label class="f">Tanggal dibutuhkan <span class="hint">paling awal dari request</span><input class="input" type="date" id="pr-deliv" value="${esc(needed)}"></label>
+    </div>
+    <label class="f">Alamat pengiriman<textarea class="input" id="pr-daddr" style="min-height:52px">${esc(d.delivery_address || '')}</textarea></label>
+    <h3>Desain yang dipesan</h3>
+    <div class="table-wrap"><table class="t cards-sm"><thead><tr><th style="width:34px"><input type="checkbox" id="pr-all" checked></th><th>Desain</th><th>Request</th><th style="width:110px">Jumlah</th><th style="width:90px">Satuan</th><th>Spesifikasi / bahan</th></tr></thead><tbody>
+    ${g.items.map(it => `<tr data-item="${it.id}" class="${focusRequest && it.request_id === focusRequest ? 'pr-focus' : ''}">
+      <td><input type="checkbox" data-pick checked></td>
+      <td data-label="Desain"><div class="row"><span class="thumb" ${bgThumb(it.drive_file_id, 300)} data-zoom="${esc(it.drive_file_id)}"></span><div><b class="small">${esc(it.product_code ? it.product_code + '. ' : '')}${esc(it.product_name)}</b>
+        <div class="small">${pkgBadge(it.package_type, true)} <span class="mono">${esc(it.dimension || '-')}</span></div>
+        <div class="small muted mono">${it.batch_mode === 'none' ? 'Tanpa batch & expired' : (it.batches || []).length > 1 ? `${it.batches.length} batch` : it.batch_number ? `BN ${esc(it.batch_number)} · EXP ${esc(it.exp_code || '-')}` : 'Batch/exp belum diisi'}</div></div></div></td>
+      <td data-label="Request" class="small"><b class="mono">${esc(it.request_number)}</b><div class="muted">${esc(it.requester_name)}${it.division ? ' · ' + esc(it.division) : ''}</div>${it.needed_date ? `<div class="muted">Butuh ${fmtDate(it.needed_date)}</div>` : ''}</td>
+      <td data-label="Jumlah"><input class="input" type="number" min="1" data-f="qty" value="${it.qty}"></td>
+      <td data-label="Satuan"><input class="input" data-f="unit" value="pcs"></td>
+      <td data-label="Spesifikasi"><input class="input" data-f="spec" value="${esc(it.notes || '')}" placeholder="mis. vinyl glossy, die-cut"></td></tr>`).join('')}</tbody></table></div>
+    <label class="row small"><input type="checkbox" id="pr-sent" checked> Tandai request terkait <b>Naik Cetak</b> bila semua desainnya sudah masuk PR</label>
+    <label class="f">Catatan untuk vendor <span class="hint">(opsional)</span><input class="input" id="pr-notes"></label>`,
+  { wide: true, foot: '<span class="small muted" id="pr-count"></span><button class="btn" data-close>Batal</button><button class="btn primary" id="pr-go">Buat Purchase Request (PDF)</button>' });
+  const count = () => { $('#pr-count', m.el).textContent = `${$$('[data-pick]:checked', m.el).length} desain dipilih`; };
+  $('#pr-all', m.el).onchange = e => { $$('[data-pick]', m.el).forEach(c => (c.checked = e.target.checked)); count(); };
+  $$('[data-pick]', m.el).forEach(c => (c.onchange = count));
+  count();
+  $('#pr-go', m.el).onclick = e => busy(e.target, async () => {
+    const rows = $$('tr[data-item]', m.el).filter(tr => $('[data-pick]', tr).checked);
+    if (!rows.length) throw new Error('Pilih minimal satu desain.');
+    const items = rows.map(tr => ({ id: +tr.dataset.item, qty: $('[data-f=qty]', tr).value, unit: $('[data-f=unit]', tr).value, spec: $('[data-f=spec]', tr).value }));
+    const pr = await api('/api/purchase-requests', { method: 'POST', body: {
+      supplier, item_ids: items.map(i => i.id), items, mark_sent: $('#pr-sent', m.el).checked,
+      vendor_name: $('#pr-vname', m.el).value, vendor_contact: $('#pr-vcontact', m.el).value, vendor_phone: $('#pr-vphone', m.el).value,
+      vendor_email: $('#pr-vemail', m.el).value, vendor_address: $('#pr-vaddr', m.el).value, pr_date: $('#pr-date', m.el).value,
+      delivery_date: $('#pr-deliv', m.el).value, delivery_address: $('#pr-daddr', m.el).value, notes: $('#pr-notes', m.el).value,
+    } });
+    m.close();
+    toast(`Purchase Request ${pr.number} dibuat (${pr.items.length} desain)`);
+    window.open(pr.pdf_url, '_blank');
+    reload && await reload();
+    refreshList();
+  });
+}
+
+// Purchasing page: designs waiting for a PR, per vendor, and the PRs already made.
+async function viewPurchase(main) {
+  main.innerHTML = `
+  <div class="page-head"><div><h1>Purchase Request</h1>
+    <p>Satu PR per vendor: semua desain dari request yang sudah di-ACC Desainer & Purchasing dan belum dibuatkan PR, dari tim mana pun, digabung per vendor.</p></div></div>
+  <div id="prp-pending"><div class="empty"><span class="spin"></span></div></div>
+  <div class="card" style="margin-top:18px"><div class="card-head"><h2>PR yang sudah dibuat</h2></div><div id="prp-list"></div></div>`;
+  const load = async () => {
+    const [d, list] = await Promise.all([api('/api/purchase-requests/pending'), api('/api/purchase-requests')]);
+    $('#prp-pending').innerHTML = d.groups.length ? d.groups.map(g => {
+      const reqs = [...new Set(g.items.map(i => i.request_number))];
+      return `<div class="card" style="margin-bottom:14px"><div class="card-head"><div class="row between" style="width:100%">
+        <div><h2 style="margin:0">${esc(g.supplier.replace(/^Lainnya:\s*/, ''))}</h2><div class="small muted">${g.items.length} desain · ${reqs.length} request · ${fmtNum(g.items.reduce((a, i) => a + i.qty, 0))} pcs</div></div>
+        <button class="btn primary" data-vpr="${esc(g.supplier)}">Buat PR untuk vendor ini</button></div></div>
+        <div class="table-wrap"><table class="t cards-sm"><thead><tr><th>Desain</th><th>Request</th><th>Jumlah</th><th>Batch</th></tr></thead><tbody>
+        ${g.items.map(it => `<tr><td class="cell-main"><div class="row"><span class="thumb" ${bgThumb(it.drive_file_id, 300)}></span><div><b class="small">${esc(it.product_code ? it.product_code + '. ' : '')}${esc(it.product_name)}</b><div class="small muted">${esc(it.variant_name)} · <span class="mono">${esc(it.dimension || '-')}</span></div></div></div></td>
+          <td data-label="Request" class="small"><a href="#" data-open-req="${it.request_id}" class="mono">${esc(it.request_number)}</a><div class="muted">${esc(it.requester_name)}${it.division ? ' · ' + esc(it.division) : ''}</div></td>
+          <td data-label="Jumlah"><b>${fmtNum(it.qty)}</b> pcs</td>
+          <td data-label="Batch" class="small mono">${it.batch_mode === 'none' ? 'Tanpa batch' : (it.batches || []).length > 1 ? `${it.batches.length} batch` : esc(it.batch_number || '-')}</td></tr>`).join('')}
+        </tbody></table></div></div>`;
+    }).join('') : '<div class="card card-pad"><div class="empty">Tidak ada desain yang menunggu Purchase Request. Desain muncul di sini setelah request di-ACC Desainer & Purchasing.</div></div>';
+    $('#prp-list').innerHTML = list.length ? `<div class="table-wrap"><table class="t cards-sm"><thead><tr><th>No. PR</th><th>Vendor</th><th>Tanggal</th><th>Request</th><th>Desain</th><th></th></tr></thead><tbody>
+      ${list.map(p => `<tr><td class="mono"><b>${esc(p.number)}</b></td><td data-label="Vendor">${esc(p.vendor_name)}</td><td data-label="Tanggal">${fmtDate(p.pr_date)}</td>
+        <td data-label="Request" class="small mono">${esc((p.request_numbers || p.request_number || '').split(',').join(', '))}</td><td data-label="Desain">${p.item_count || p.items_len || '-'}</td>
+        <td><div class="row"><a class="btn sm" href="/api/purchase-requests/${p.id}/pdf" target="_blank" rel="noopener">${ICON.pdf} PDF</a><button class="btn sm danger ghost" data-prdel="${p.id}" data-prno="${esc(p.number)}">Hapus</button></div></td></tr>`).join('')}
+      </tbody></table></div>` : '<div class="empty">Belum ada.</div>';
+    $$('[data-vpr]').forEach(b => b.onclick = () => openVendorPR(b.dataset.vpr, {}, load));
+    $$('[data-prdel]').forEach(b => b.onclick = () => {
+      if (!confirm(`Hapus ${b.dataset.prno}? Desain di dalamnya kembali ke daftar "menunggu PR". Request yang ditandai Naik Cetak oleh PR ini kembali ke Disetujui.`)) return;
+      busy(b, async () => { await api('/api/purchase-requests/' + b.dataset.prdel, { method: 'DELETE' }); toast('PR dihapus'); load(); });
+    });
+  };
+  load().catch(e => { $('#prp-pending').innerHTML = `<div class="callout err">${esc(e.message)}</div>`; });
+}
+
 async function openPurchaseRequest(r, supplier, reload) {
   const d = await api(`/api/requests/${r.id}/purchase-requests/draft?supplier=${encodeURIComponent(supplier)}`);
   const v = d.vendor || {};

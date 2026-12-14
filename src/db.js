@@ -246,6 +246,29 @@ CREATE TABLE IF NOT EXISTS sheet_outbox (
 db.exec('CREATE INDEX IF NOT EXISTS idx_items_variant ON request_items(variant_id)');
 ensureColumn('batch_records', 'qty', 'INTEGER');   // pcs printed with this batch number (split production)
 ensureColumn('batch_records', 'part', 'INTEGER');  // 1..N within a request item
+// Per-design decisions on a request: one item can be rejected without rejecting the whole request.
+ensureColumn('request_items', 'item_status', "TEXT DEFAULT ''");   // '' = active, 'rejected'
+ensureColumn('request_items', 'reject_note', "TEXT DEFAULT ''");
+ensureColumn('request_items', 'rejected_by', "TEXT DEFAULT ''");
+ensureColumn('request_items', 'rejected_at', "TEXT DEFAULT ''");
+// One Purchase Request per vendor may combine items from several requests.
+db.exec(`CREATE TABLE IF NOT EXISTS pr_items (
+  pr_id INTEGER NOT NULL REFERENCES purchase_requests(id) ON DELETE CASCADE,
+  request_item_id INTEGER NOT NULL,
+  request_id INTEGER NOT NULL,
+  PRIMARY KEY (pr_id, request_item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pr_items_item ON pr_items(request_item_id);
+CREATE INDEX IF NOT EXISTS idx_pr_items_request ON pr_items(request_id);`);
+// back-fill links for Purchase Requests made before pr_items existed
+if (!db.prepare('SELECT 1 FROM pr_items LIMIT 1').get()) {
+  const ins = db.prepare('INSERT OR IGNORE INTO pr_items(pr_id, request_item_id, request_id) VALUES(?,?,?)');
+  for (const pr of db.prepare('SELECT id, request_id, items FROM purchase_requests').all()) {
+    let items = [];
+    try { items = JSON.parse(pr.items || '[]'); } catch {}
+    for (const it of items) if (it.id) ins.run(pr.id, it.id, pr.request_id);
+  }
+}
 // lookups used on every page load / generator refresh
 db.exec(`CREATE INDEX IF NOT EXISTS idx_items_request ON request_items(request_id);
 CREATE INDEX IF NOT EXISTS idx_batch_item ON batch_records(request_item_id);

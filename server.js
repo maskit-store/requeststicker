@@ -293,7 +293,7 @@ app.get('/api/products/:id', auth(), (req, res) => {
   if (!p) throw new HttpError(404, 'Produk tidak ditemukan.');
   const lastOrder = db.prepare(`SELECT r.number, r.request_date, r.requester_name, r.division, r.status, i.qty, i.request_id
     FROM request_items i JOIN requests r ON r.id = i.request_id
-    WHERE i.variant_id = ? AND r.status IN ('pending','approved','sent','done') ORDER BY r.request_date DESC, r.id DESC LIMIT 1`);
+    WHERE i.variant_id = ? AND r.status IN ('pending','approved','sent','done') AND COALESCE(i.item_status, '') <> 'rejected' ORDER BY r.request_date DESC, r.id DESC LIMIT 1`);
   const variants = db.prepare('SELECT * FROM variants WHERE product_id = ? AND active = 1 ORDER BY name').all(p.id)
     .map(v => ({ ...variantRow(v), last_order: lastOrder.get(v.id) || null }));
   res.json({ ...productRow(p), variants });
@@ -680,13 +680,17 @@ function loadRequest(id) {
     WHERE i.request_id = ? ORDER BY i.id`).all(r.id);
   const parts = db.prepare(`SELECT b.batch, b.exp, b.qty, b.part, b.prod_date, g.uuid FROM batch_records b
     LEFT JOIN generated_files g ON g.id = b.generated_id WHERE b.request_item_id = ? ORDER BY b.part, b.id`);
+  const inPr = db.prepare(`SELECT p.id, p.number FROM pr_items x JOIN purchase_requests p ON p.id = x.pr_id WHERE x.request_item_id = ? ORDER BY p.id DESC LIMIT 1`);
   for (const it of r.items) {
+    const pr = inPr.get(it.id);
+    it.pr_number = pr ? pr.number : '';
+    it.pr_id = pr ? pr.id : null;
     it.design_ready = itemDesignReady(it);
     it.batches = it.batch_mode === 'none' ? [] : parts.all(it.id);
   }
   r.approvals = db.prepare('SELECT id, role, user_id, user_name, decision, note, signed_at, signature FROM approvals WHERE request_id = ?').all(r.id);
   r.purchase_requests = db.prepare(`SELECT id, number, supplier, vendor_name, pr_date, created_by_name, created_at FROM purchase_requests
-    WHERE request_id = ? ORDER BY id DESC`).all(r.id);
+    WHERE id IN (SELECT pr_id FROM pr_items WHERE request_id = ?) OR request_id = ? ORDER BY id DESC`).all(r.id, r.id);
   return r;
 }
 // Semua user boleh melihat seluruh request tim agar tidak terjadi order ganda.
@@ -697,8 +701,10 @@ function recomputeStatus(requestId) {
   const r = db.prepare('SELECT status FROM requests WHERE id = ?').get(requestId);
   if (!['pending', 'approved', 'rejected'].includes(r.status)) return;
   const ap = db.prepare('SELECT role, decision FROM approvals WHERE request_id = ?').all(requestId);
+  const active = db.prepare("SELECT COUNT(*) n FROM request_items WHERE request_id = ? AND COALESCE(item_status, '') <> 'rejected'").get(requestId).n;
   let status = 'pending';
-  if (ap.some(a => a.decision === 'rejected')) status = 'rejected';
+  if (!active) status = 'rejected'; // every design of the request was rejected
+  else if (ap.some(a => a.decision === 'rejected')) status = 'rejected';
   else if (APPROVER_ROLES.every(role => ap.some(a => a.role === role && a.decision === 'approved'))) status = 'approved';
   db.prepare(`UPDATE requests SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(status, requestId);
 }
@@ -779,8 +785,8 @@ app.get('/api/requests', auth(), (req, res) => {
     args.push(req.user.role);
   }
   const rows = db.prepare(`SELECT r.*,
-      (SELECT COUNT(*) FROM request_items i WHERE i.request_id = r.id) AS item_count,
-      (SELECT COALESCE(SUM(qty),0) FROM request_items i WHERE i.request_id = r.id) AS total_qty,
+      (SELECT COUNT(*) FROM request_items i WHERE i.request_id = r.id AND COALESCE(i.item_status, '') <> 'rejected') AS item_count,
+      (SELECT COALESCE(SUM(qty),0) FROM request_items i WHERE i.request_id = r.id AND COALESCE(i.item_status, '') <> 'rejected') AS total_qty,
       (SELECT COUNT(*) FROM request_items i WHERE i.request_id = r.id AND i.generated_id IS NOT NULL) AS generated_count,
       (SELECT group_concat(DISTINCT i.brand) FROM request_items i WHERE i.request_id = r.id) AS brands,
       (SELECT group_concat(DISTINCT i.supplier) FROM request_items i WHERE i.request_id = r.id) AS suppliers,
@@ -804,6 +810,7 @@ app.post('/api/requests/:id/approve', auth(...APPROVER_ROLES), (req, res) => {
   const note = str(req.body.note, 500);
   let signature = String(req.body.signature || '') || req.user.signature || '';
   if (decision === 'approved') {
+    if (!r.items.some(it => it.item_status !== 'rejected')) throw bad('Semua desain di request ini sudah ditolak.');
     const notReady = r.items.filter(it => !itemDesignReady(it));
     if (notReady.length) {
       const names = notReady.slice(0, 5).map(it => `${it.product_code ? it.product_code + ' ' : ''}${it.product_name}`).join('; ');
@@ -870,7 +877,7 @@ app.post('/api/requests/:id/status', auth('admin', 'purchasing'), (req, res) => 
 // ---------- shared order history & double-order check ----------
 const ACTIVE_STATUSES = "('pending','approved','sent','done')";
 const HISTORY_SELECT = `SELECT i.id AS item_id, i.request_id, i.variant_id, i.brand, i.product_code, i.product_name, i.variant_name, i.dimension,
-    i.package_type, i.drive_file_id, i.qty, i.supplier, i.is_manual, i.batch_number, i.exp_code,
+    i.package_type, i.drive_file_id, i.qty, i.supplier, i.is_manual, i.batch_number, i.exp_code, i.item_status, i.reject_note,
     r.number, r.request_date, r.requester_name, r.division, r.status, r.printed_at, r.delivered_at, r.created_at,
     (SELECT group_concat(a.role || ':' || a.decision) FROM approvals a WHERE a.request_id = r.id) AS approval_summary
   FROM request_items i JOIN requests r ON r.id = i.request_id`;
@@ -908,7 +915,7 @@ function findPreviousOrders(item, days, excludeRequestId = 0) {
     args.push(str(item.product_name, 200), str(item.brand, 100));
   }
   if (!cond.length) return [];
-  return db.prepare(`${HISTORY_SELECT} WHERE (${cond.join(' OR ')}) AND r.status IN ${ACTIVE_STATUSES} AND r.request_date >= ? AND r.id <> ?
+  return db.prepare(`${HISTORY_SELECT} WHERE (${cond.join(' OR ')}) AND r.status IN ${ACTIVE_STATUSES} AND COALESCE(i.item_status, '') <> 'rejected' AND r.request_date >= ? AND r.id <> ?
     ORDER BY r.request_date DESC, r.id DESC LIMIT 10`).all(...args, since, excludeRequestId);
 }
 app.post('/api/requests/check-duplicates', auth(), (req, res) => {
@@ -956,6 +963,7 @@ app.put('/api/request-items/:id', auth('admin', 'purchasing', 'desainer'), (req,
 // either a batch number was issued (generated file or recorded), or it is printed without one — for a
 // catalog PDF that means a generated file with the batch / expiry text removed.
 function itemDesignReady(it) {
+  if (it.item_status === 'rejected') return true; // rejected designs are left out of the request
   if (it.batch_mode === 'none') return !!it.generated_id || !(it.variant_id && it.file_type === 'pdf');
   return !!(it.batch_number || it.generated_id);
 }
@@ -974,6 +982,111 @@ app.put('/api/request-items/:id/batch-mode', auth('admin', 'desainer'), (req, re
     db.prepare('DELETE FROM batch_records WHERE request_item_id = ?').run(it.id);
   } else db.prepare('UPDATE request_items SET batch_mode=? WHERE id=?').run(mode, it.id);
   db.prepare(`UPDATE requests SET updated_at=datetime('now') WHERE id=?`).run(it.request_id);
+  res.json({ ok: true });
+});
+
+// ---------- per-design actions on a submitted request ----------
+const STAFF_ITEM_ROLES = ['admin', 'desainer', 'manager_desain', 'purchasing'];
+function loadItemCtx(id) {
+  const it = db.prepare(`SELECT i.*, r.status, r.requester_id, r.number AS request_number,
+      (SELECT COUNT(*) FROM approvals a WHERE a.request_id = r.id AND a.decision = 'approved') AS approved_count,
+      (SELECT COUNT(*) FROM request_items j WHERE j.request_id = r.id AND COALESCE(j.item_status, '') <> 'rejected') AS active_count,
+      (SELECT COUNT(*) FROM pr_items x WHERE x.request_item_id = i.id) AS in_pr
+    FROM request_items i JOIN requests r ON r.id = i.request_id WHERE i.id = ?`).get(id);
+  if (!it) throw new HttpError(404, 'Item tidak ditemukan.');
+  return it;
+}
+// The requester may change their own request until someone has approved it.
+const requesterCanEdit = (user, it) => it.requester_id === user.id && ['pending', 'rejected'].includes(it.status) && !it.approved_count;
+function assertOpen(it) {
+  if (['sent', 'done', 'cancelled'].includes(it.status)) throw bad('Request sudah naik cetak / selesai / dibatalkan, desain tidak bisa diubah lagi.');
+  if (it.in_pr) throw bad('Desain ini sudah masuk Purchase Request. Hapus PR-nya dulu bila perlu diubah.');
+}
+// A new quantity invalidates a split into several batches: the design team splits again.
+function resetSplitIfQtyChanged(it, qty) {
+  if (qty === it.qty) return false;
+  if (it.batch_parts > 1) {
+    db.prepare("UPDATE request_items SET batch_parts=0, batch_number='', exp_code='', generated_id=NULL WHERE id=?").run(it.id);
+    db.prepare('DELETE FROM batch_records WHERE request_item_id = ?').run(it.id);
+    return true;
+  }
+  db.prepare('UPDATE batch_records SET qty = ? WHERE request_item_id = ?').run(qty, it.id);
+  return false;
+}
+app.put('/api/request-items/:id/edit', auth(), (req, res) => {
+  const it = loadItemCtx(req.params.id);
+  const staff = STAFF_ITEM_ROLES.includes(req.user.role);
+  const own = requesterCanEdit(req.user, it);
+  if (!staff && !own) {
+    throw new HttpError(403, it.requester_id === req.user.id
+      ? 'Request sudah di-ACC, desain tidak bisa diubah sendiri lagi. Hubungi tim desain / purchasing.'
+      : 'Anda tidak bisa mengubah desain di request ini.');
+  }
+  assertOpen(it);
+  const b = req.body;
+  const qty = b.qty !== undefined ? parseInt(b.qty, 10) : it.qty;
+  if (!(qty > 0) || qty > 10_000_000) throw bad('Jumlah tidak valid.');
+  let supplier = it.supplier;
+  if (b.supplier !== undefined && b.supplier !== it.supplier) {
+    if (staff && !['admin', 'purchasing'].includes(req.user.role) && !own) throw new HttpError(403, 'Supplier diubah oleh Purchasing.');
+    supplier = str(b.supplier, 100);
+    if (!SUPPLIERS.includes(supplier) && !supplier.startsWith('Lainnya: ')) throw bad('Supplier tidak valid.');
+    assertSupplierFor(it.package_type || 'sticker', supplier.startsWith('Lainnya: ') ? 'Lainnya' : supplier, '');
+    if (supplier === 'Lainnya') { const o = str(b.supplier_other, 100); if (!o) throw bad('Tuliskan nama supplier.'); supplier = `Lainnya: ${o}`; }
+  }
+  const notes = b.notes !== undefined ? str(b.notes, 500) : it.notes;
+  let reset = false;
+  tx(() => {
+    reset = resetSplitIfQtyChanged(it, qty);
+    db.prepare('UPDATE request_items SET qty=?, supplier=?, notes=? WHERE id=?').run(qty, supplier, notes, it.id);
+    // the requester fixing a rejected design puts it back into the request
+    if (own && it.item_status === 'rejected') {
+      db.prepare("UPDATE request_items SET item_status='', reject_note='', rejected_by='', rejected_at='' WHERE id=?").run(it.id);
+      if (it.status === 'rejected') db.prepare("DELETE FROM approvals WHERE request_id = ? AND decision = 'rejected'").run(it.request_id);
+    }
+    db.prepare(`UPDATE requests SET updated_at=datetime('now') WHERE id=?`).run(it.request_id);
+    recomputeStatus(it.request_id);
+  });
+  res.json({ ok: true, split_reset: reset });
+});
+app.delete('/api/request-items/:id', auth(), (req, res) => {
+  const it = loadItemCtx(req.params.id);
+  if (!(req.user.role === 'admin' || requesterCanEdit(req.user, it))) {
+    throw new HttpError(403, it.requester_id === req.user.id
+      ? 'Request sudah di-ACC, desain tidak bisa dihapus sendiri. Minta tim desain / purchasing menolak desain ini.'
+      : 'Hanya pemohon (sebelum ACC) atau admin yang bisa menghapus desain.');
+  }
+  assertOpen(it);
+  const total = db.prepare('SELECT COUNT(*) n FROM request_items WHERE request_id = ?').get(it.request_id).n;
+  if (total <= 1) throw bad('Ini satu-satunya desain di request. Gunakan "Batalkan Request" untuk membatalkan seluruh request.');
+  tx(() => {
+    db.prepare('DELETE FROM batch_records WHERE request_item_id = ?').run(it.id);
+    db.prepare('DELETE FROM request_items WHERE id = ?').run(it.id);
+    db.prepare(`UPDATE requests SET updated_at=datetime('now') WHERE id=?`).run(it.request_id);
+    recomputeStatus(it.request_id);
+  });
+  res.json({ ok: true });
+});
+app.post('/api/request-items/:id/reject', auth(...STAFF_ITEM_ROLES), (req, res) => {
+  const it = loadItemCtx(req.params.id);
+  assertOpen(it);
+  const note = str(req.body.note, 500);
+  if (!note) throw bad('Tuliskan alasan penolakan desain ini.');
+  tx(() => {
+    db.prepare("UPDATE request_items SET item_status='rejected', reject_note=?, rejected_by=?, rejected_at=datetime('now') WHERE id=?").run(note, req.user.name, it.id);
+    db.prepare(`UPDATE requests SET updated_at=datetime('now') WHERE id=?`).run(it.request_id);
+    recomputeStatus(it.request_id);
+  });
+  res.json({ ok: true, all_rejected: it.active_count <= 1 });
+});
+app.post('/api/request-items/:id/restore', auth(...STAFF_ITEM_ROLES), (req, res) => {
+  const it = loadItemCtx(req.params.id);
+  assertOpen(it);
+  tx(() => {
+    db.prepare("UPDATE request_items SET item_status='', reject_note='', rejected_by='', rejected_at='' WHERE id=?").run(it.id);
+    db.prepare(`UPDATE requests SET updated_at=datetime('now') WHERE id=?`).run(it.request_id);
+    recomputeStatus(it.request_id);
+  });
   res.json({ ok: true });
 });
 
@@ -1000,7 +1113,7 @@ app.put('/api/request-items/:id/design', auth('admin', 'desainer', 'manager_desa
 // Every sticker that received a batch number: request items (with ACC Desainer / Purchasing) and files
 // generated outside a request. Timestamps are converted to WIB (UTC+7).
 function batchDataRows(q = {}) {
-  const where = ["(i.batch_number <> '' OR i.generated_id IS NOT NULL)"];
+  const where = ["(i.batch_number <> '' OR i.generated_id IS NOT NULL)", "COALESCE(i.item_status, '') <> 'rejected'"];
   const args = [];
   if (q.from) { where.push('r.request_date >= ?'); args.push(q.from); }
   if (q.to) { where.push('r.request_date <= ?'); args.push(q.to); }
@@ -1185,6 +1298,124 @@ function loadPr(id) {
   return pr;
 }
 
+// Items of approved requests that are not in any Purchase Request yet, grouped per supplier / vendor.
+function pendingPrItems(supplier) {
+  // approved requests, plus "Naik Cetak" requests that were partly ordered through a PR (the rest still waits);
+  // requests marked Naik Cetak by hand without any PR were handled outside the app and are not offered again
+  const where = [`(r.status = 'approved' OR (r.status = 'sent' AND EXISTS (SELECT 1 FROM pr_items y WHERE y.request_id = r.id)))`,
+    `COALESCE(i.item_status, '') <> 'rejected'`, `i.supplier <> ?`,
+    `NOT EXISTS (SELECT 1 FROM pr_items x WHERE x.request_item_id = i.id)`];
+  const args = [SUPPLIER_UNDECIDED];
+  if (supplier) { where.push('i.supplier = ?'); args.push(supplier); }
+  const rows = db.prepare(`SELECT i.id FROM request_items i JOIN requests r ON r.id = i.request_id
+    WHERE ${where.join(' AND ')} ORDER BY i.supplier, r.request_date, r.id, i.id`).all(...args);
+  const out = [];
+  const cache = new Map();
+  for (const { id } of rows) {
+    const reqId = db.prepare('SELECT request_id FROM request_items WHERE id = ?').get(id).request_id;
+    if (!cache.has(reqId)) cache.set(reqId, loadRequest(reqId));
+    const r = cache.get(reqId);
+    const it = r.items.find(x => x.id === id);
+    out.push({ ...it, request_id: r.id, request_number: r.number, request_date: r.request_date, needed_date: r.needed_date || '',
+      requester_name: r.requester_name, division: r.division || '', request_status: r.status });
+  }
+  return out;
+}
+app.get('/api/purchase-requests/pending', auth('admin', 'purchasing'), (req, res) => {
+  const items = pendingPrItems(str(req.query.supplier, 100));
+  const groups = new Map();
+  for (const it of items) {
+    if (!groups.has(it.supplier)) {
+      const vendorName = supplierToVendor(it.supplier);
+      groups.set(it.supplier, { supplier: it.supplier, vendor: db.prepare('SELECT * FROM vendors WHERE name = ?').get(vendorName) || { name: vendorName }, items: [] });
+    }
+    groups.get(it.supplier).items.push(it);
+  }
+  const c = companySettings();
+  res.json({ pr_date: today(), delivery_address: c.pr_delivery_address || c.company_address, groups: [...groups.values()] });
+});
+// Create one Purchase Request for a vendor from any number of pending items (possibly from several requests).
+function createPurchaseRequest(user, b) {
+  const supplier = str(b.supplier, 100);
+  if (!supplier || supplier === SUPPLIER_UNDECIDED) throw bad('Pilih vendor / supplier.');
+  const pending = pendingPrItems(supplier);
+  const wanted = Array.isArray(b.item_ids) && b.item_ids.length ? new Set(b.item_ids.map(Number)) : null;
+  const srcItems = wanted ? pending.filter(i => wanted.has(i.id)) : pending;
+  if (wanted && srcItems.length !== wanted.size) throw bad('Sebagian desain yang dipilih sudah masuk PR lain, ditolak, atau requestnya belum di-ACC. Muat ulang halaman.');
+  if (!srcItems.length) throw bad('Tidak ada desain yang menunggu Purchase Request untuk vendor ini (request harus sudah di-ACC Desainer & Purchasing).');
+  const vendorName = str(b.vendor_name, 150) || supplierToVendor(supplier);
+  const prDate = /^\d{4}-\d{2}-\d{2}$/.test(b.pr_date || '') ? b.pr_date : today();
+  const overrides = new Map((Array.isArray(b.items) ? b.items : []).map(x => [Number(x.id), x]));
+  const items = srcItems.map(it => {
+    const o = overrides.get(it.id) || {};
+    const qty = o.qty !== undefined ? parseInt(o.qty, 10) : it.qty;
+    if (!(qty > 0)) throw bad(`Jumlah untuk ${it.product_name} tidak valid.`);
+    return {
+      id: it.id, request_id: it.request_id, request_number: it.request_number, requester_name: it.requester_name, division: it.division,
+      brand: it.brand, product_code: it.product_code, product_name: it.product_name, variant_name: it.variant_name,
+      package_type: it.package_type, dimension: it.dimension, volume: it.volume, batch_number: it.batch_number, exp_code: it.exp_code,
+      drive_link: it.drive_link, drive_file_id: it.drive_file_id, generated_uuid: it.generated_uuid, generated_name: it.generated_name,
+      vendor_note: it.vendor_note || '', final_link: it.final_link || '', batch_mode: it.batch_mode || '',
+      batches: (it.batches || []).length > 1 ? it.batches.map(x => ({ batch: x.batch, exp: x.exp, qty: x.qty, uuid: x.uuid })) : [],
+      is_manual: it.is_manual,
+      qty, unit: str(o.unit, 20) || 'pcs', spec: str(o.spec, 300) || it.notes || '',
+    };
+  });
+  const neededDates = srcItems.map(i => i.needed_date).filter(Boolean).sort();
+  const deliveryDate = /^\d{4}-\d{2}-\d{2}$/.test(b.delivery_date || '') ? b.delivery_date : (neededDates[0] || '');
+  const requestIds = [...new Set(items.map(i => i.request_id))];
+  const id = tx(() => {
+    const number = nextPrNumber(prDate);
+    const rr = db.prepare(`INSERT INTO purchase_requests(number, request_id, supplier, vendor_name, vendor_address, vendor_contact, vendor_phone, vendor_email,
+      pr_date, delivery_date, delivery_address, payment_terms, notes, tax_percent, items, created_by, created_by_name)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(number, requestIds[0], supplier, vendorName, str(b.vendor_address, 500), str(b.vendor_contact, 100),
+      str(b.vendor_phone, 50), str(b.vendor_email, 100), prDate, deliveryDate,
+      str(b.delivery_address, 500), '', str(b.notes, 2000), 0, JSON.stringify(items), user.id, user.name);
+    const prId = Number(rr.lastInsertRowid);
+    const link = db.prepare('INSERT INTO pr_items(pr_id, request_item_id, request_id) VALUES(?,?,?)');
+    for (const it of items) link.run(prId, it.id, it.request_id);
+    db.prepare(`INSERT INTO vendors(name, address, contact_person, phone, email) VALUES(?,?,?,?,?)
+      ON CONFLICT(name) DO UPDATE SET address=excluded.address, contact_person=excluded.contact_person, phone=excluded.phone,
+      email=excluded.email, updated_at=datetime('now')`).run(vendorName, str(b.vendor_address, 500), str(b.vendor_contact, 100), str(b.vendor_phone, 50), str(b.vendor_email, 100));
+    // Optionally move requests to "Naik Cetak" once every active design of them is in a Purchase Request.
+    if (b.mark_sent !== false) {
+      for (const rid of requestIds) {
+        const left = db.prepare(`SELECT COUNT(*) n FROM request_items i WHERE i.request_id = ? AND COALESCE(i.item_status, '') <> 'rejected'
+          AND NOT EXISTS (SELECT 1 FROM pr_items x WHERE x.request_item_id = i.id)`).get(rid).n;
+        const st = db.prepare('SELECT status FROM requests WHERE id = ?').get(rid).status;
+        if (!left && st === 'approved') {
+          db.prepare(`UPDATE requests SET status='sent', status_note=?, printed_at=?, printed_by=?, updated_at=datetime('now') WHERE id=?`)
+            .run(`Purchase Request ${number}`, prDate, user.name, rid);
+        }
+      }
+    }
+    return prId;
+  });
+  const pr = loadPr(id);
+  return { ...pr, pdf_url: `/api/purchase-requests/${id}/pdf` };
+}
+app.post('/api/purchase-requests', auth('admin', 'purchasing'), (req, res) => res.json(createPurchaseRequest(req.user, req.body)));
+app.delete('/api/purchase-requests/:id', auth('admin', 'purchasing'), (req, res) => {
+  const pr = db.prepare('SELECT id, number FROM purchase_requests WHERE id = ?').get(req.params.id);
+  if (!pr) throw new HttpError(404, 'Purchase Request tidak ditemukan.');
+  let reverted = 0;
+  tx(() => {
+    const reqIds = db.prepare('SELECT DISTINCT request_id FROM pr_items WHERE pr_id = ?').all(pr.id).map(x => x.request_id);
+    db.prepare('DELETE FROM pr_items WHERE pr_id = ?').run(pr.id);
+    db.prepare('DELETE FROM purchase_requests WHERE id = ?').run(pr.id);
+    // requests this PR moved to "Naik Cetak" go back to "Disetujui" so their designs can be ordered again
+    for (const rid of reqIds) {
+      const q = db.prepare('SELECT status, status_note FROM requests WHERE id = ?').get(rid);
+      const still = db.prepare('SELECT 1 FROM pr_items WHERE request_id = ? LIMIT 1').get(rid);
+      if (q && q.status === 'sent' && q.status_note === `Purchase Request ${pr.number}` && !still) {
+        db.prepare(`UPDATE requests SET status='approved', status_note='', printed_at='', printed_by='', updated_at=datetime('now') WHERE id=?`).run(rid);
+        reverted++;
+      }
+    }
+  });
+  res.json({ ok: true, number: pr.number, reverted });
+});
+
 app.get('/api/requests/:id/purchase-requests/draft', auth('admin', 'purchasing'), (req, res) => {
   const r = loadRequest(req.params.id);
   if (!r) throw new HttpError(404, 'Request tidak ditemukan.');
@@ -1205,6 +1436,13 @@ app.post('/api/requests/:id/purchase-requests', auth('admin', 'purchasing'), (re
   if (!['approved', 'sent', 'done'].includes(r.status)) {
     throw bad('Purchase Request hanya bisa dibuat setelah request disetujui & ditandatangani Desainer dan Purchasing.');
   }
+  const ids = r.items.filter(i => i.supplier === str(req.body.supplier, 100) && i.item_status !== 'rejected' && !i.pr_id).map(i => i.id);
+  if (!ids.length) throw bad('Semua desain untuk vendor ini di request ini sudah masuk Purchase Request.');
+  res.json(createPurchaseRequest(req.user, { ...req.body, item_ids: ids, mark_sent: false }));
+});
+app.post('/api/requests/:id/purchase-requests-legacy', auth('admin'), (req, res) => {
+  const r = loadRequest(req.params.id);
+  if (!r) throw new HttpError(404, 'Request tidak ditemukan.');
   const b = req.body;
   const supplier = str(b.supplier, 100);
   const srcItems = r.items.filter(i => i.supplier === supplier);
@@ -1245,14 +1483,29 @@ app.post('/api/requests/:id/purchase-requests', auth('admin', 'purchasing'), (re
 });
 
 app.get('/api/purchase-requests', auth('admin', 'purchasing', 'manager_desain', 'desainer'), (req, res) => {
-  res.json(db.prepare(`SELECT pr.id, pr.number, pr.supplier, pr.vendor_name, pr.pr_date, pr.created_by_name, pr.created_at, r.number AS request_number, r.id AS request_id
-    FROM purchase_requests pr JOIN requests r ON r.id = pr.request_id ORDER BY pr.id DESC LIMIT 200`).all());
+  res.json(db.prepare(`SELECT pr.id, pr.number, pr.supplier, pr.vendor_name, pr.pr_date, pr.created_by_name, pr.created_at, r.number AS request_number, r.id AS request_id,
+      (SELECT group_concat(DISTINCT q.number) FROM pr_items x JOIN requests q ON q.id = x.request_id WHERE x.pr_id = pr.id) AS request_numbers,
+      (SELECT COUNT(*) FROM pr_items x WHERE x.pr_id = pr.id) AS item_count,
+      json_array_length(pr.items) AS items_len
+    FROM purchase_requests pr LEFT JOIN requests r ON r.id = pr.request_id ORDER BY pr.id DESC LIMIT 200`).all());
 });
 
 app.get('/api/purchase-requests/:id/pdf', auth('admin', 'purchasing', 'manager_desain', 'desainer'), wrap(async (req, res) => {
   const pr = loadPr(req.params.id);
   if (!pr) throw new HttpError(404, 'Purchase Request tidak ditemukan.');
-  const r = loadRequest(pr.request_id);
+  const reqIds = [...new Set([...db.prepare('SELECT DISTINCT request_id FROM pr_items WHERE pr_id = ?').all(pr.id).map(x => x.request_id), pr.request_id])];
+  const linked = reqIds.map(id => loadRequest(id)).filter(Boolean);
+  const r = { ...(linked[0] || {}) };
+  if (linked.length > 1) {
+    r.number = linked.map(x => x.number).join(', ');
+    r.requester_name = [...new Set(linked.map(x => `${x.requester_name}${x.division ? ' (' + x.division + ')' : ''}`))].join(', ');
+    r.division = '';
+    r.multi = true;
+    // signatures: the latest approval per role among the combined requests
+    const latest = {};
+    for (const x of linked) for (const a of x.approvals || []) if (a.decision === 'approved' && (!latest[a.role] || a.signed_at > latest[a.role].signed_at)) latest[a.role] = a;
+    r.approvals = Object.values(latest);
+  }
   res.type('application/pdf');
   res.set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="${pr.number.replace(/\//g, '-')}.pdf"`);
   const creator = db.prepare('SELECT signature, role FROM users WHERE id = ?').get(pr.created_by) || {};
