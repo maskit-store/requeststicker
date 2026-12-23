@@ -1383,7 +1383,7 @@ async function viewCatalog(main) {
   main.innerHTML = `
   <div class="page-head"><div><h1>${isAdmin ? 'Kelola Katalog Sticker' : 'Katalog Sticker'}</h1>
     <p>Sumber: database Google Drive. ${sync.last_sync ? 'Sinkron terakhir ' + fmtDate(sync.last_sync, true) : ''}</p></div>
-    ${isAdmin ? '<div class="row"><button class="btn" id="sync">⟳ Sinkron dari Google Drive</button><button class="btn primary" id="addp">+ Tambah Produk Baru</button></div>' : ''}</div>
+    ${isAdmin ? '<div class="row"><button class="btn" id="msync">⟳ Sinkron Master (Google Sheet)</button><button class="btn" id="sync">⟳ Sinkron dari Google Drive</button><button class="btn primary" id="addp">+ Tambah Produk Baru</button></div>' : ''}</div>
   ${isAdmin ? `<div class="callout" style="margin-bottom:16px">Sticker produk baru bisa ditambahkan dengan dua cara: <b>(1)</b> upload ke folder brand di Google Drive dengan format nama
     <span class="mono">KODE. Nama Produk</span> → klik <b>Sinkron</b>, atau <b>(2)</b> klik <b>Tambah Produk Baru</b> dan isi detail + link Google Drive-nya. Produk langsung muncul di sisi user.</div>
     <div id="sync-status"></div>` : ''}
@@ -1392,7 +1392,7 @@ async function viewCatalog(main) {
       <select class="input" id="c-brand" style="width:auto"><option value="">Semua brand</option>${brands.map(b => `<option value="${b.id}">${esc(b.name)} (${b.product_count})</option>`).join('')}</select>
       <div class="search" style="min-width:280px">${ICON.search}<input class="input" id="c-q" placeholder="Cari produk / kode / nama file"></div>
       ${isAdmin ? '<label class="row small"><input type="checkbox" id="c-empty"> tampilkan produk tanpa file</label>' : ''}</div></div>
-    <div id="c-list"></div>
+    <div id="master-status"></div><div id="c-list"></div>
   </div>`;
   let t;
   const load = async () => {
@@ -1403,10 +1403,10 @@ async function viewCatalog(main) {
     const rows = await api('/api/products?' + p);
     $('#c-list').innerHTML = rows.length ? `<div class="table-wrap"><table class="t"><thead><tr><th></th><th>Kode</th><th>Produk</th><th>Brand</th><th>Jenis</th><th>Ukuran</th><th>Variasi</th><th>Sumber</th></tr></thead><tbody>
       ${rows.map(p => `<tr class="click" data-p="${p.id}"><td><span class="thumb" ${bgThumb(p.thumb_file_id, 300)}></span></td><td class="mono"><b>${esc(p.code)}</b></td>
-        <td><b>${esc(p.name)}</b>${p.description ? `<div class="small muted">${esc(p.description)}</div>` : ''}</td><td>${esc(p.brand_name)}</td>
+        <td><b>${esc(p.name)}</b>${p.master_category ? `<div class="small muted">${esc(p.master_category)}${p.master_id_produk ? ' · ID ' + esc(p.master_id_produk) : ''}</div>` : ''}${p.description ? `<div class="small muted">${esc(p.description)}</div>` : ''}</td><td>${esc(p.brand_name)}</td>
         <td>${(p.package_types || '').split(',').filter(Boolean).map(t => pkgBadge(t, true)).join(' ')}</td>
-        <td class="mono small">${esc(p.dimensions || '-')}</td><td>${p.variant_count}</td>
-        <td><span class="badge">${p.source === 'drive' ? 'Drive' : 'Manual'}</span></td></tr>`).join('')}</tbody></table></div>
+        <td class="mono small">${esc(p.dimensions || p.size_primary || '-')}</td><td>${p.variant_count}</td>
+        <td><span class="badge">${p.source === 'drive' ? 'Drive' : p.source === 'sheet' ? 'Sheet' : 'Manual'}</span>${p.master_note ? `<div class="small" style="color:var(--warn,#b45309)">${esc(p.master_note)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>
       ${rows.length >= 300 ? '<div class="muted small" style="padding:10px 14px">Menampilkan 300 hasil pertama — persempit pencarian.</div>' : ''}` : '<div class="empty">Tidak ada produk.</div>';
     $$('tr[data-p]').forEach(tr => tr.onclick = () => openProduct(tr.dataset.p, load));
   };
@@ -1421,6 +1421,20 @@ async function viewCatalog(main) {
         : s.stats ? `<div class="callout ok" style="margin-bottom:16px">Sinkron terakhir ${fmtDate(s.last_sync, true)}: ${s.stats.brands} brand, ${s.stats.products} produk, ${s.stats.variants} file (${s.stats.newProducts} produk baru, ${s.stats.newVariants} file baru).</div>` : '';
     };
     showSync(sync);
+    const showMaster = m => {
+      const r = m.report;
+      const list = (title, arr) => arr && arr.length ? `<details><summary>${title} (${arr.length})</summary><ul class="small">${arr.slice(0, 300).map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : '';
+      $('#master-status').innerHTML = m.error ? `<div class="callout err" style="margin-bottom:16px">Sinkron master gagal: ${esc(m.error)}</div>` : r ? `<div class="callout ok" style="margin-bottom:16px">
+        Master produk (Google Sheet <a href="${esc(m.numerik_url)}" target="_blank" rel="noopener">Numerik</a> &amp; <a href="${esc(m.idproduk_url)}" target="_blank" rel="noopener">ID PRODUK</a>) diterapkan ${fmtDate(r.at, true)}:
+        ${r.matched} produk cocok, ${r.updated} diperbarui, ${r.variantsUpdated} file disesuaikan, ${r.created.length} produk baru dari sheet.
+        ${list('Kode numerik berubah', r.codeChanged)}${list('Ukuran file diganti mengikuti sheet', r.sizeChanged)}${list('Ukuran tidak diubah (periksa manual)', r.sizeKept)}${list('Produk baru dari sheet (belum ada file desain)', r.created)}${list('Produk aplikasi yang tidak ditemukan di sheet', r.unmatchedProducts)}</div>` : '';
+    };
+    api('/api/master').then(showMaster).catch(() => {});
+    $('#msync').onclick = e => busy(e.target, async () => {
+      const r = await api('/api/master/sync', { method: 'POST', body: {} });
+      showMaster(await api('/api/master'));
+      toast(`Master produk diperbarui: ${r.report.matched} produk cocok`); load();
+    });
     $('#sync').onclick = e => busy(e.target, async () => {
       await api('/api/sync', { method: 'POST', body: {} });
       let s;
@@ -1436,6 +1450,20 @@ async function openProduct(id, reload) {
   const p = await api('/api/products/' + id);
   const m = modal(`${esc(p.code ? p.code + '. ' : '')}${esc(p.name)}`, `
     <div class="muted">${esc(p.brand_name)}${p.drive_link ? ` · <a href="${esc(p.drive_link)}" target="_blank" rel="noopener">Folder Google Drive</a>` : ''}</div>
+    ${p.master_code ? `<div class="master-box">
+      <div class="small muted">Data master dari Google Sheet <b>Numerik</b> &amp; <b>ID PRODUK</b>${isAdmin ? ' — perubahan nama/kode/ukuran sebaiknya dilakukan di sheet, lalu klik <b>Sinkron Master</b>' : ''}</div>
+      <div class="master-grid">
+        <div><span>Numerik</span><b class="mono">${esc(p.master_code)}</b></div>
+        ${p.master_id_produk ? `<div><span>ID Produk</span><b class="mono">${esc(p.master_id_produk)}</b>${p.master_group ? ` <span class="small muted">(${esc(p.master_group)})</span>` : ''}</div>` : ''}
+        ${p.master_category ? `<div><span>Kategori</span><b>${esc(p.master_category)}</b></div>` : ''}
+        ${p.size_primary ? `<div><span>Size primer</span><b class="mono">${esc(p.size_primary)}</b></div>` : ''}
+        ${p.size_secondary ? `<div><span>Size sekunder</span><b class="mono">${esc(p.size_secondary)}</b></div>` : ''}
+        ${p.packaging ? `<div><span>Packaging</span><b>${esc(p.packaging)}</b></div>` : ''}
+        ${p.volume ? `<div><span>Volume</span><b>${esc(p.volume)}</b></div>` : ''}
+      </div>
+      ${p.master_note ? `<div class="callout warn" style="margin-top:8px">${esc(p.master_note)}</div>` : ''}
+      ${!p.variants.length ? '<div class="small muted" style="margin-top:6px">Belum ada file desain di Google Drive untuk produk ini.</div>' : ''}
+    </div>` : ''}
     ${isAdmin ? `<div class="grid3">
       <label class="f">Kode<input class="input mono" id="e-code" value="${esc(p.code)}"></label>
       <label class="f" style="grid-column:span 2">Nama produk<input class="input" id="e-name" value="${esc(p.name)}"></label></div>

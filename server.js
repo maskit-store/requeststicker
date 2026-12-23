@@ -91,6 +91,11 @@ if (!getSetting('pkg_classified')) {
   });
   setSetting('pkg_classified', '1');
 }
+// Master produk (Google Sheet Numerik + ID PRODUK): apply the bundled snapshot once, then refresh from the live sheets.
+const master = require('./src/masterSheet');
+try { const r = master.applySnapshotIfNew(); if (r) console.log(`Master produk diterapkan: ${r.matched} produk cocok, ${r.created.length} produk baru, ${r.codeChanged.length} kode berubah.`); }
+catch (e) { console.error('Master produk gagal diterapkan:', e.message); }
+if (process.env.NODE_ENV !== 'test') setTimeout(() => master.syncMaster().catch(e => console.error('Sinkron master produk gagal:', e.message)), 20000).unref();
 // Approval now needs Desainer + Purchasing only: re-evaluate requests still waiting.
 setImmediate(() => {
   for (const r of db.prepare("SELECT id FROM requests WHERE status = 'pending'").all()) recomputeStatus(r.id);
@@ -419,6 +424,15 @@ app.get('/api/sync', auth(), (req, res) => {
     root_id: getSetting('drive_root_id', DEFAULT_ROOT), last_error: getSetting('last_sync_error', ''),
   });
 });
+app.get('/api/master', auth(), (req, res) => {
+  const ids = master.sheetIds();
+  res.json({ running: master.isRunning(), report: JSON.parse(getSetting('master_last', 'null')), error: getSetting('master_error', ''),
+    numerik_url: `https://docs.google.com/spreadsheets/d/${ids.numerik}/edit`, idproduk_url: `https://docs.google.com/spreadsheets/d/${ids.idproduk}/edit` });
+});
+app.post('/api/master/sync', auth(...CATALOG_ROLES), wrap(async (req, res) => {
+  const r = await master.syncMaster();
+  res.json({ ok: true, report: r });
+}));
 app.post('/api/sync', auth(...CATALOG_ROLES), (req, res) => {
   if (req.body.root_link) {
     const id = extractDriveId(req.body.root_link);

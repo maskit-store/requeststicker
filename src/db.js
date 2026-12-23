@@ -251,6 +251,9 @@ ensureColumn('request_items', 'item_status', "TEXT DEFAULT ''");   // '' = activ
 ensureColumn('request_items', 'reject_note', "TEXT DEFAULT ''");
 ensureColumn('request_items', 'rejected_by', "TEXT DEFAULT ''");
 ensureColumn('request_items', 'rejected_at', "TEXT DEFAULT ''");
+// master data from the Google Sheets "Numerik" + "ID PRODUK" (src/masterSheet.js)
+for (const c of ['master_code', 'master_id_produk', 'master_category', 'master_group', 'size_primary', 'size_secondary', 'packaging', 'master_note', 'master_full_name'])
+  ensureColumn('products', c, "TEXT DEFAULT ''");
 // One Purchase Request per vendor may combine items from several requests.
 db.exec(`CREATE TABLE IF NOT EXISTS pr_items (
   pr_id INTEGER NOT NULL REFERENCES purchase_requests(id) ON DELETE CASCADE,
