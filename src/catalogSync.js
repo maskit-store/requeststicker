@@ -87,6 +87,7 @@ async function syncFromDrive(rootId = getSetting('drive_root_id', DEFAULT_ROOT))
       setSetting('last_sync_stats', JSON.stringify(stats));
       require('./sku').applySeedSkuMap();
       require('./masterSheet').reapplyLast();   // keep Google Sheet names / codes / sizes on top of the Drive data
+      require('./genTemplates').applyTemplates();
       setTimeout(() => require('./thumbs').prewarmAll().catch(() => {}), 2000).unref();
       return stats;
     } finally { running = null; }

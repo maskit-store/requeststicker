@@ -95,6 +95,8 @@ if (!getSetting('pkg_classified')) {
 const master = require('./src/masterSheet');
 try { const r = master.applySnapshotIfNew(); if (r) console.log(`Master produk diterapkan: ${r.matched} produk cocok, ${r.created.length} produk baru, ${r.codeChanged.length} kode berubah.`); }
 catch (e) { console.error('Master produk gagal diterapkan:', e.message); }
+const { applyTemplates } = require('./src/genTemplates');
+try { applyTemplates(); } catch (e) { console.error('Template generator gagal diterapkan:', e.message); }
 if (process.env.NODE_ENV !== 'test') setTimeout(() => master.syncMaster().catch(e => console.error('Sinkron master produk gagal:', e.message)), 20000).unref();
 // Approval now needs Desainer + Purchasing only: re-evaluate requests still waiting.
 setImmediate(() => {
@@ -407,6 +409,12 @@ app.put('/api/variants/:id', auth(...CATALOG_ROLES), (req, res) => {
   if (!v) throw new HttpError(404, 'Variasi tidak ditemukan.');
   const b = req.body;
   const pkgChanged = PACKAGING_TYPES.includes(b.package_type) && b.package_type !== v.package_type;
+  if (b.gen_source !== undefined) {
+    const raw = str(b.gen_source, 500);
+    const id = raw ? extractDriveId(raw) : '';
+    if (raw && !id) throw bad('Link file contoh Google Drive tidak valid.');
+    if (id !== (v.gen_source_id || '')) db.prepare("UPDATE variants SET gen_source_id = ?, gen_template = '', gen_source_manual = 1 WHERE id = ?").run(id, v.id);
+  }
   db.prepare('UPDATE variants SET name=?, dimension=?, volume=?, active=?, package_type=?, package_type_manual=? WHERE id=?').run(
     str(b.name ?? v.name, 300) || v.name, b.dimension !== undefined ? str(b.dimension, 50) : v.dimension,
     b.volume !== undefined ? str(b.volume, 50) : v.volume, b.active !== undefined ? (b.active ? 1 : 0) : v.active,
@@ -485,6 +493,9 @@ function variantForGen(id) {
     FROM variants v JOIN products p ON p.id = v.product_id JOIN brands b ON b.id = p.brand_id WHERE v.id = ?`).get(id);
   if (!v) throw new HttpError(404, 'Sticker tidak ditemukan.');
   if (!v.drive_file_id) throw bad('Sticker ini belum memiliki file Google Drive.');
+  // a reference sample ("file contoh") replaces the catalog file as the generator's source
+  if (v.gen_source_id) { v.catalog_file_id = v.drive_file_id; v.drive_file_id = v.gen_source_id; }
+  v.template = v.gen_template ? JSON.parse(v.gen_template) : null;
   return v;
 }
 
@@ -510,11 +521,16 @@ app.post('/api/variants/:id/detect', auth('admin', 'desainer', 'manager_desain')
     const c = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
     if (c.mtime === fs.statSync(srcPath).mtimeMs) found = c.found;
   } catch {}
+  if (!found && v.template) {
+    // BN/EXP are outlines in the sample: they are found by position, not by text
+    found = (v.template.lines || ['batch', 'exp']).map(kind => ({ page: v.template.page || 1, kind, prefix: kind === 'batch' ? 'BN.' : 'EXP.',
+      value: '(outline)', text: (kind === 'batch' ? 'BN' : 'EXP') + ' — posisi mengikuti file contoh', template: true }));
+  }
   if (!found) {
     found = await detect(pdf);
     try { fs.writeFileSync(cachePath, JSON.stringify({ mtime: fs.statSync(srcPath).mtimeMs, found })); } catch {}
   }
-  res.json({ found, file_name: v.file_name });
+  res.json({ found, file_name: v.file_name, reference: v.gen_source_id ? { file_id: v.gen_source_id, template: !!v.template } : null });
 }));
 
 // Batch plan per POB: production date + shelf life → batch (MMYY + seq + SKU) & expiry (+1 month reserve).
@@ -598,9 +614,11 @@ app.post('/api/variants/:id/generate', auth('admin', 'desainer'), wrap(async (re
   }
   // reuse the copy downloaded when the generator opened (≤ 10 minutes old) instead of downloading again
   const src = await fetchSourcePdf(v.drive_file_id, { maxAgeMs: 10 * 60e3 });
-  const base = (v.file_name || v.name).replace(/\.pdf$/i, '').replace(/^(Salinan|Copy of)\s+/i, '');
+  // file name follows the master title ("M092. Maskit - Body Scrub Lemon 100mL - 18x4,2cm (LABEL)") when there is one
+  const titled = v.product_code && String(v.name || '').startsWith(v.product_code + '. ');
+  const base = (titled ? v.name : (v.file_name || v.name)).replace(/\.pdf$/i, '').replace(/^(Salinan|Copy of)\s+/i, '');
   for (const job of jobs) {
-    try { job.result = await replaceBatchExp(src, noBatch ? { remove: true } : { batch: job.batch, exp: job.exp }); }
+    try { job.result = await replaceBatchExp(src, { ...(noBatch ? { remove: true } : { batch: job.batch, exp: job.exp }), template: v.template || undefined }); }
     catch (e) {
       // no batch text in the design at all: the original file is already print-ready as is
       if (noBatch && e.code === 'NOT_FOUND') job.result = { pdf: src, replaced: [], verify: [], quality: { images: null, pages: null, identical: true, original: true } };

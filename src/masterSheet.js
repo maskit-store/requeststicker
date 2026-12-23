@@ -320,6 +320,7 @@ function applyMaster(master, { createMissing = true } = {}) {
     }
   });
   setSetting('master_last', JSON.stringify(report));
+  try { require('./genTemplates').applyTemplates(); } catch {}
   return report;
 }
 

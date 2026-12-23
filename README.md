@@ -74,6 +74,17 @@ Katalog dibaca dari folder Drive `1GsGIB3-t1CGPKtiqNj7ImMG6Xfj3iPPx` (harus diba
 
 Folder arsip vendor (`1. Vendor - …`) diabaikan. Snapshot awal ada di `seed/drive-tree.json` agar aplikasi langsung jalan; perbarui dengan tombol *Sinkron* atau `npm run sync`.
 
+## Master produk (Google Sheet)
+
+Nama produk, **kode numerik**, volume, **size primer / sekunder**, kategori, ID produk dan jenis packaging mengikuti dua Google Sheet (dibagikan "Siapa saja yang memiliki link"):
+
+- **Numerik (All Brand)** `1UROsGQ7trBLxnOaMcq9vXiuZpzxwsMp5HL27jRQKJe8`: satu tab per brand (kolom NUMERIK, NAMA PRODUK, BRAND, SIZE PRIMER, SIZE SEKUNDER, VOLUME, KATEGORI, PACKAGING).
+- **ID PRODUK (All Category)** `1x6I7YkwinSJa0nNQ3LVaYwdEa2RT7SUCXDeXkMSdLl8`: satu tab per kategori (KOSMETIK, PKRT, PANGAN, …) berisi ID PRODUK per numerik.
+
+Semua tab dibaca otomatis (tab baru ikut terbaca). Data diterapkan saat aplikasi start (snapshot `seed/master-sheet.json`, perbarui dengan `node scripts/snapshot-master.js`), dibaca ulang dari sheet di latar belakang, dan diterapkan lagi setiap selesai Sinkron Google Drive. Admin dapat menjalankan ulang lewat **Kelola Katalog → Sinkron Master (Google Sheet)** dan melihat laporannya (kode berubah, ukuran file yang diganti, produk baru dari sheet, dll.). Produk yang ada di sheet tetapi belum punya folder Drive dibuat sebagai produk "Sheet" tanpa file.
+
+**File contoh generator**: untuk produk tertentu (`seed/generator-templates.json`, saat ini M092, M093, M094) generator selalu memakai file contoh sehingga posisi BN/EXP sama persis dengan contoh. Jika BN/EXP di file contoh berupa outline (M092), outline di area tersebut dihapus dan diganti teks baru dengan posisi, sudut, ukuran dan ketebalan yang sama. Admin juga dapat mengisi *File contoh untuk generator BN/EXP* pada setiap file di detail produk.
+
 ## Catatan generator batch/exp
 
 - **Penomoran sesuai POB/KO/PD/001.01**: desainer cukup mengisi tanggal produksi + masa simpan (bulan). Nomor batch = urutan produksi (3 digit; berlanjut sepanjang tahun, kembali ke 001 di tahun baru; per produk atau semua produk — diatur admin) + `MMYY` + Kode SKU, mis. `0011126A28`; expired = produksi + masa simpan + 1 bulan cadangan. Nomor batch yang sudah dipakai (di aplikasi atau tab Nomor Batch) diperingatkan.

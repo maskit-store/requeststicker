@@ -254,6 +254,10 @@ ensureColumn('request_items', 'rejected_at', "TEXT DEFAULT ''");
 // master data from the Google Sheets "Numerik" + "ID PRODUK" (src/masterSheet.js)
 for (const c of ['master_code', 'master_id_produk', 'master_category', 'master_group', 'size_primary', 'size_secondary', 'packaging', 'master_note', 'master_full_name'])
   ensureColumn('products', c, "TEXT DEFAULT ''");
+// generator reference file per variant (src/genTemplates.js)
+ensureColumn('variants', 'gen_source_id', "TEXT DEFAULT ''");
+ensureColumn('variants', 'gen_template', "TEXT DEFAULT ''");
+ensureColumn('variants', 'gen_source_manual', 'INTEGER DEFAULT 0');
 // One Purchase Request per vendor may combine items from several requests.
 db.exec(`CREATE TABLE IF NOT EXISTS pr_items (
   pr_id INTEGER NOT NULL REFERENCES purchase_requests(id) ON DELETE CASCADE,

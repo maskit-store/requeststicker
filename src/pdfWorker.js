@@ -4,11 +4,11 @@ const { Worker, isMainThread, parentPort } = require('worker_threads');
 const os = require('os');
 
 if (!isMainThread) {
-  const { detect, replaceBatchExp } = require('./batchReplace');
+  const { detect, replaceBatchExp, replaceOutlinedBatchExp } = require('./batchReplace');
   parentPort.on('message', async ({ id, op, bytes, values }) => {
     try {
       const buf = Buffer.from(bytes);
-      const result = op === 'detect' ? await detect(buf) : await replaceBatchExp(buf, values);
+      const result = op === 'detect' ? await detect(buf) : values && values.template ? await replaceOutlinedBatchExp(buf, values, values.template) : await replaceBatchExp(buf, values);
       if (op === 'detect') parentPort.postMessage({ id, ok: true, result });
       else {
         const pdf = result.pdf;
@@ -72,7 +72,7 @@ if (!isMainThread) {
   function run(op, bytes, values) {
     if (DISABLED) { // fallback: same thread (used by tests that need deterministic in-process behaviour)
       const br = require('./batchReplace');
-      return op === 'detect' ? br.detect(bytes) : br.replaceBatchExp(bytes, values);
+      return op === 'detect' ? br.detect(bytes) : values && values.template ? br.replaceOutlinedBatchExp(bytes, values, values.template) : br.replaceBatchExp(bytes, values);
     }
     return new Promise((resolve, reject) => {
       queue.push({ id: ++seq, op, bytes: Buffer.from(bytes), values, resolve, reject });

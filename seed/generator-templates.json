@@ -1,0 +1,7 @@
+{
+  "_info": "Per-product reference file for the batch/expiry generator. source = Google Drive file id of the sample PDF; outline = area (PDF points, origin bottom-left) of BN/EXP drawn as outlines.",
+  "M092": { "source": "1ZrEqvILgBanC5RptETg62pHFu-rIcJcZ", "outline": { "page": 1, "area": [364, 22, 398, 35], "lines": ["batch", "exp"] },
+            "note": "M092. Maskit - Body Scrub Lemon 100mL - 18 x 4,2cm (LABEL).pdf" },
+  "M093": { "source": "167_i-n3vF8fsq6edRIzWGfQtCuj4VkOy", "note": "M093. Maskit - Body Scrub Milk 100mL - 18 x 4,2cm (LABEL).pdf" },
+  "M094": { "source": "1gN4lC_2a3n8DGWaAVe9a9optFzypD1BW", "note": "M094. Maskit - Body Scrub Strawberry 100mL - 18 x 4,2cm (LABEL).pdf" }
+}

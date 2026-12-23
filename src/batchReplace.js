@@ -560,6 +560,87 @@ async function replaceBatchExp(bytes, values) {
   return { pdf, replaced, verify, quality };
 }
 
+// ---------- outlined batch / expiry (template) ----------
+// Some stickers carry BN/EXP as vector outlines (no font at all), e.g. M092. A template names the area
+// (PDF points, origin bottom-left) where those outlines sit on the reference file. Every glyph path that lies
+// fully inside the area is removed and the new lines are written as live text at the same baseline,
+// angle, size and colour — so the batch code stays exactly where the reference file has it.
+const PATH_OPS = new Set(['m', 'l', 'c', 'v', 'y', 're', 'h']);
+const FILL_COLOR_OPS = new Set(['k', 'rg', 'g', 'sc', 'scn', 'cs']);
+async function replaceOutlinedBatchExp(bytes, values, template) {
+  const remove = !!values.remove;
+  const batch = remove ? '' : (values.batch || '').trim();
+  const exp = remove ? '' : (values.exp || '').trim();
+  const area = template.area;
+  const pageNo = (template.page || 1) - 1;
+  const kinds = template.lines || ['batch', 'exp'];
+  const prefixes = template.prefixes || { batch: 'BN.', exp: 'EXP.' };
+  const doc = await loadPdf(bytes);
+  const tgt = [...contentTargets(doc)].find(t => t.isPage && t.page === pageNo);
+  if (!tgt) throw Object.assign(new Error('Halaman template tidak ditemukan.'), { code: 'NOT_FOUND' });
+  const buf = tgt.bytes();
+  const { ops, paths } = scanStream(buf, fontLookupFor(doc, tgt.resources));
+  const inArea = bb => bb[0] >= area[0] && bb[1] >= area[1] && bb[2] <= area[2] && bb[3] <= area[3];
+  const hits = paths.filter(p => inArea(p.bbox));
+  const fills = hits.filter(p => p.op !== 'S' && p.op !== 's' && p.op !== 'n');
+  if (!fills.length) throw Object.assign(new Error('Outline nomor batch / expired tidak ditemukan di area template file ini.'), { code: 'NOT_FOUND' });
+  const repl = new Map();
+  for (const p of hits) {
+    let k = p.idx; repl.set(k, '');
+    while (k > 0 && PATH_OPS.has(ops[k - 1].op)) { k--; repl.set(k, ''); }
+  }
+  // glyphs → lines (a new line starts when the next glyph jumps back to the left)
+  const glyphs = fills.slice().sort((a, b) => a.idx - b.idx);
+  const lines = [];
+  for (const gph of glyphs) {
+    const last = lines[lines.length - 1];
+    if (!last || gph.bbox[0] < last[last.length - 1].bbox[0] - 1) lines.push([gph]); else last.push(gph);
+  }
+  // colours used by the outlines
+  let fillOp = '0 0 0 1 k';
+  for (let k = glyphs[0].idx; k >= 0; k--) {
+    if (FILL_COLOR_OPS.has(ops[k].op)) {
+      let start = k; if ((ops[k].op === 'sc' || ops[k].op === 'scn') && k > 0 && ops[k - 1].op === 'cs') start = k - 1;
+      fillOp = buf.slice(ops[start].s, ops[k].e).toString('latin1').trim(); break;
+    }
+  }
+  const stroke = hits.find(p => p.op === 'S' || p.op === 's');
+  const replaced = [];
+  let add = '';
+  if (!remove) {
+    const bold = template.bold === true;               // the outlines are Courier New Regular unless the template says otherwise
+    const font = await getCourier(doc, bold);
+    setFontResource(doc, tgt.resources, 'FBNEXPT', font.ref);
+    lines.forEach((ln, i) => {
+      const kind = kinds[i] || (i ? 'exp' : 'batch');
+      const value = kind === 'batch' ? batch : exp;
+      if (!value) return;
+      const a = ln[0].bbox, z = ln[ln.length - 1].bbox;
+      const n = ln.length;
+      const dx = z[0] - a[0], dy = z[1] - a[1];
+      const ang = n > 1 ? Math.atan2(dy, dx) : 0;
+      const pitch = n > 1 ? Math.hypot(dx, dy) / (n - 1) : (a[2] - a[0]) / 0.6;
+      const size = +(pitch / 0.6).toFixed(3);                    // Courier: every glyph advances 0.6 em
+      const cos = Math.cos(ang), sin = Math.sin(ang);
+      const x = a[0] - (sin < 0 ? 0 : 0), y = a[1] + (sin < 0 ? (a[2] - a[0]) * -sin : 0);
+      const text = (prefixes[kind] || '') + value;
+      const hex = font.encodeText(text).toString();
+      const strokeOps = stroke ? `2 Tr ${stroke.lw} w ${stroke.strokeOps || '0 G'} ` : '';
+      add += `\nq ${fillOp} BT ${strokeOps}/FBNEXPT ${size} Tf ${[cos, sin, -sin, cos, x, y].map(v => +v.toFixed(4)).join(' ')} Tm ${hex} Tj ET Q`;
+      replaced.push({ page: pageNo + 1, kind, before: `(outline, ${n} glyph)`, after: text, font: 'Courier (template)', stroke: !!stroke });
+    });
+  } else lines.forEach((ln, i) => replaced.push({ page: pageNo + 1, kind: kinds[i] || 'exp', before: `(outline, ${ln.length} glyph)`, after: '', removed: true }));
+  const out = Buffer.concat([rebuild(buf, ops, repl), Buffer.from(add + '\n', 'latin1')]);
+  doc.context.assign(tgt.ref, deflateStream(doc, tgt.stream, out));
+  if (tgt.refs && tgt.refs.length > 1) tgt.pageObj.node.set(PDFName.of('Contents'), tgt.ref);
+  stripPrivateData(doc);
+  const pdf = Buffer.from(await doc.save({ useObjectStreams: false }));
+  const quality = await verifyPrintQuality(bytes, pdf);
+  const verify = remove ? [] : await detect(pdf);
+  return { pdf, replaced, verify, quality, template: true };
+}
+async function getCourier(doc, bold) { return doc.embedFont(fs.readFileSync(fontFile(bold)), { subset: true }); }
+
 // ---------- print-quality guard ----------
 // The output must keep every image byte-for-byte (same pixels, resolution, colour space, compression)
 // and the same page geometry (Media/Crop/Bleed/Trim/Art boxes). Anything else is rejected.
@@ -609,4 +690,4 @@ async function verifyPrintQuality(srcBytes, outBytes) {
   return { images: b.images.length, pages: b.boxes.length, identical: true };
 }
 
-module.exports = { UPLOAD_FONT_DIR, detect, replaceBatchExp, verifyPrintQuality, classify, fontInfo, _scanStream: scanStream, _findMatches: findMatches };
+module.exports = { UPLOAD_FONT_DIR, detect, replaceBatchExp, replaceOutlinedBatchExp, verifyPrintQuality, classify, fontInfo, _scanStream: scanStream, _findMatches: findMatches, _contentTargets: contentTargets, _loadPdf: loadPdf };

@@ -1132,7 +1132,8 @@ function openGenerator({ variantId, title, itemId, qty = 0, batches = [], onDone
     const el = $('#g-detect', m.el);
     if (!d.found.length) { el.className = 'callout warn'; el.innerHTML = 'Teks batch / expired tidak terdeteksi di file ini (kemungkinan sudah di-outline atau sticker ini tidak memiliki nomor batch). Generate tetap bisa dicoba.'; return; }
     el.className = 'found';
-    el.innerHTML = `<div class="muted small">Terdeteksi di file (akan diganti):</div>` + d.found.map(f => `<div class="ln"><span class="k">${f.kind === 'batch' ? 'BATCH' : 'EXPIRED'}</span>${esc(f.text)}<span class="k" style="margin-left:auto">${esc((f.font || '').replace(/^[A-Z]{6}\+/, ''))}</span></div>`).join('');
+    const ref = d.reference ? `<div class="small" style="margin-bottom:6px">📌 Memakai <a href="https://drive.google.com/file/d/${esc(d.reference.file_id)}/view" target="_blank" rel="noopener">file contoh</a> — posisi BN/EXP mengikuti file contoh persis${d.reference.template ? ' (BN/EXP berupa outline, diganti di area yang sama)' : ''}.</div>` : '';
+    el.innerHTML = ref + `<div class="muted small">Terdeteksi di file (akan diganti):</div>` + d.found.map(f => `<div class="ln"><span class="k">${f.kind === 'batch' ? 'BATCH' : 'EXPIRED'}</span>${esc(f.text)}<span class="k" style="margin-left:auto">${esc((f.font || '').replace(/^[A-Z]{6}\+/, ''))}</span></div>`).join('');
   }).catch(e => { const el = $('#g-detect', m.el); el.className = 'callout err'; el.textContent = e.message; });
 
   let plan = null, seqTouched = false, timer = 0, reqNo = 0, catChosen = '', catFilled = false, useInit = false;
@@ -1476,7 +1477,8 @@ async function openProduct(id, reload) {
     <div class="variants">${p.variants.map(v => `<div class="vcard" style="cursor:default"><div class="img" ${bgThumb(v.drive_file_id, 600)}>${v.drive_file_id ? `<button class="zoom" data-zoom="${esc(v.drive_file_id)}" data-caption="${esc(v.name)}">Perbesar</button>` : ''}</div>
       <div class="info">${isAdmin ? `<label class="f">Nama variasi<input class="input" data-vn="${v.id}" value="${esc(v.name)}"></label>
         <div class="grid3"><label class="f">Jenis desain <span class="hint">${v.package_type_manual ? '(diatur manual)' : '(deteksi otomatis)'}</span><select class="input" data-vt="${v.id}">${Object.entries(PKG).map(([k, l]) => `<option value="${k}" ${v.package_type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-          <label class="f">Ukuran (dimensi)<input class="input mono" data-vd="${v.id}" value="${esc(v.dimension)}"></label><label class="f">Volume<input class="input" data-vv="${v.id}" value="${esc(v.volume)}"></label></div>`
+          <label class="f">Ukuran (dimensi)<input class="input mono" data-vd="${v.id}" value="${esc(v.dimension)}"></label><label class="f">Volume<input class="input" data-vv="${v.id}" value="${esc(v.volume)}"></label></div>
+        <label class="f">File contoh untuk generator BN/EXP <span class="hint">opsional — link PDF Google Drive; posisi BN/EXP hasil generate mengikuti file ini${v.gen_template ? ' · outline (template posisi)' : ''}</span><input class="input" data-vsrc="${v.id}" value="${v.gen_source_id ? esc('https://drive.google.com/file/d/' + v.gen_source_id + '/view') : ''}" placeholder="kosongkan = pakai file katalog"></label>`
         : `<b>${esc(v.name)}</b><div class="row">${pkgBadge(v.package_type)}${v.dimension ? `<span class="dim">${ICON.ruler} ${esc(v.dimension)}</span>` : ''}${v.volume ? `<span class="badge">${esc(v.volume)}</span>` : ''}</div>`}
         <div class="fname">${esc(v.file_name)}</div><div class="row">${v.drive_link ? `<a class="small" href="${esc(v.drive_link)}" target="_blank" rel="noopener">${ICON.drive} File mentah</a>` : ''}
         ${isAdmin ? `<button class="btn sm danger" data-vdel="${v.id}">Sembunyikan</button>` : ''}</div></div></div>`).join('') || '<div class="muted">Belum ada file.</div>'}</div>
@@ -1487,7 +1489,7 @@ async function openProduct(id, reload) {
   $('#p-save', m.el).onclick = e => busy(e.target, async () => {
     await api('/api/products/' + p.id, { method: 'PUT', body: { code: $('#e-code', m.el).value, name: $('#e-name', m.el).value, volume: $('#e-vol', m.el).value, drive_link: $('#e-link', m.el).value, description: $('#e-desc', m.el).value, sku_code: $('#e-sku', m.el).value.trim(), shelf_months: $('#e-shelf', m.el).value } });
     for (const v of p.variants) {
-      await api('/api/variants/' + v.id, { method: 'PUT', body: { name: $(`[data-vn="${v.id}"]`, m.el).value, dimension: $(`[data-vd="${v.id}"]`, m.el).value, volume: $(`[data-vv="${v.id}"]`, m.el).value, package_type: $(`[data-vt="${v.id}"]`, m.el).value } });
+      await api('/api/variants/' + v.id, { method: 'PUT', body: { name: $(`[data-vn="${v.id}"]`, m.el).value, dimension: $(`[data-vd="${v.id}"]`, m.el).value, volume: $(`[data-vv="${v.id}"]`, m.el).value, package_type: $(`[data-vt="${v.id}"]`, m.el).value, gen_source: $(`[data-vsrc="${v.id}"]`, m.el).value.trim() } });
     }
     toast('Produk disimpan'); m.close(); reload();
   });
